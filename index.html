@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <title>短距離目標タイム【スマホ版 v6】</title>
+  <title>短距離目標タイム【スマホ版 v7】</title>
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -439,7 +439,7 @@ function App() {
   };
 
   // === ボリューム・タイム計算ロジック（PC版v6完全一致） ===
-  const totalVolume = customDistances.reduce((sum, d) => sum + ((d.value || 0) * (d.reps || 1)), 0);
+  const totalVolume = customDistances.reduce((sum, d) => sum + ((Number(d.value) || 0) * Math.max(1, Number(d.reps) || 1)), 0);
   const coldFactor = climate === 'cold' ? 0.9 : 1.0;
   const seasonFactorAt = (I) => {
     const [lo, hi] = (limits.season || DEFAULT_LIMITS.season)[season] || [1, 1];
@@ -471,10 +471,13 @@ function App() {
     const secs = ms.map(m => m.u === '分' ? m.v * 60 : m.v);
     return secs.reduce((a, b) => a + b, 0) / secs.length;
   };
-  const restSecOf = (d) => { const v = toSec(restOf(d)); return v !== null ? v : Math.max(45, Math.round(d.value / 1.3)); };
+  const restSecOf = (d) => { const v = toSec(restOf(d)); return v !== null ? v : Math.max(45, Math.round((Number(d.value) || 100) / 1.3)); };
+  const restInOf = (d) => (d.restIn && d.restIn.trim()) ? d.restIn.trim() : '1分';
+  const restInSecOf = (d) => { const v = (d.restIn || '').trim() ? toSec(d.restIn) : null; return v !== null ? v : 60; };
+  const perBlockOf = (d) => Math.max(1, Math.min(Number(d.perBlock) || 1, Math.max(1, Number(d.reps) || 1)));
 
   const statusOf = (lv, ev) => {
-    const sets = customDistances.map(d => ({ d, I: setI(d), z: zoneOfSet(d), vol: d.value * (d.reps || 1) }));
+    const sets = customDistances.map(d => ({ d, I: setI(d), z: zoneOfSet(d), vol: (Number(d.value) || 0) * Math.max(1, Number(d.reps) || 1) }));
     const shareOf = (f) => sets.filter(f).reduce((sum, x) => sum + x.vol / capForI(lv, ev, x.I, x.z), 0);
     const kinds = new Set(sets.filter(x => x.z !== 'rec' && x.vol > 0).map(x => x.z)).size;
     const share = shareOf(x => x.z === 'rec') + (kinds >= 2 ? (limits.mixRelief ?? DEFAULT_LIMITS.mixRelief) : 1) * shareOf(x => x.z !== 'rec');
@@ -614,9 +617,9 @@ function App() {
   // === 所要時間 ===
   const tm2 = { warmup: 30, cooldown: 10, maxMin: 120, ...(limits.timing || {}) };
   const mainSec = customDistances.reduce((acc, d, i) => {
-    const reps = d.reps || 1, pbk = Math.max(1, Math.min(Number(d.perBlock) || 1, reps)), blocks = Math.ceil(reps / pbk);
-    const run = reps * (d.value * 0.16);
-    const rIn = (d.restIn || '').trim() ? (toSec(d.restIn) || 60) : 60;
+    const reps = Math.max(1, Number(d.reps) || 1), pbk = perBlockOf(d), blocks = Math.ceil(reps / pbk);
+    const run = reps * ((Number(d.value) || 0) * 0.16);
+    const rIn = restInSecOf(d);
     const rOut = restSecOf(d);
     return acc + run + (reps - blocks) * rIn + (blocks - 1) * rOut + (i < customDistances.length - 1 ? rOut : 0);
   }, 0);
@@ -678,7 +681,7 @@ function App() {
       intensity,
       season,
       cond: `${timingMode === 'manual' ? '手動' : '電動'}・${START_LABEL[startMode]}・${surface === 'dirt' ? '土' : 'タータン'}・${shoe === 'running' ? 'アップ' : 'スパイク'}${climate === 'cold' ? '・冬季' : ''}`,
-      sets: customDistances.map(d => ({ value: d.value, reps: d.reps || 1, intensity: setI(d), zone: setZoneName(d), rest: restOf(d) })),
+      sets: customDistances.map(d => ({ value: Number(d.value) || 0, reps: Math.max(1, Number(d.reps) || 1), perBlock: perBlockOf(d), restIn: d.restIn || '', intensity: setI(d), zone: setZoneName(d), rest: restOf(d) })),
       recordedCount: totalRecordedToday,
       records: { ...dayRecords },
     };
@@ -705,7 +708,10 @@ function App() {
     setCustomDistances(customDistances.map(d => {
       if (d.id !== id) return d;
       const cur = field === 'intensity' ? setI(d) : (Number(d[field]) || minV);
-      return { ...d, [field]: Math.min(maxV, Math.max(minV, cur + delta)) };
+      const nextVal = Math.min(maxV, Math.max(minV, cur + delta));
+      const next = { ...d, [field]: nextVal };
+      if (field === 'reps' && (Number(next.perBlock) || 1) > nextVal) next.perBlock = nextVal;
+      return next;
     }));
   };
   const removeSet = (id) => setCustomDistances(customDistances.filter(d => d.id !== id));
@@ -736,7 +742,7 @@ function App() {
       `総距離: ${totalVolume}m（目安 約${Math.round(totalMin)}分）`,
       '',
       '■ セット',
-      ...customDistances.map((d, i) => `${i + 1}. ${d.value}m×${d.reps || 1}本［${setZoneName(d)} ${setI(d)}%］ r=${restOf(d)}`),
+      ...customDistances.map((d, i) => { const pbk = perBlockOf(d); const reps = Math.max(1, Number(d.reps) || 1); const blkTxt = pbk > 1 ? `（${pbk}本ずつ・本間r=${restInOf(d)} / Set間R=${restOf(d)}）` : ` r=${restOf(d)}`; return `${i + 1}. ${d.value}m×${reps}本［${setZoneName(d)} ${setI(d)}%］${blkTxt}`; }),
       '',
     ];
 
@@ -918,7 +924,7 @@ function App() {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h1 className="text-sm font-extrabold truncate">短距離 目標タイム</h1>
-                <span className="text-[10px] font-bold bg-indigo-500/40 text-indigo-100 px-1.5 py-0.5 rounded-full">スマホ版</span>
+                <span className="text-[10px] font-bold bg-indigo-500/40 text-indigo-100 px-1.5 py-0.5 rounded-full">スマホ版 v7</span>
               </div>
               <div className="flex items-center gap-2 text-[11px] text-slate-300">
                 <input type="date" value={practiceDate} onChange={(e) => setPracticeDate(e.target.value)} className="bg-transparent text-slate-200 font-bold p-0 border-0 text-[11px] w-24" style={{ fontSize: '12px' }} />
@@ -1122,81 +1128,179 @@ function App() {
                   const isOpen = expandedSetId === d.id;
                   const curI = setI(d);
                   const rSec = restSecOf(d);
+                  const rInSec = restInSecOf(d);
+                  const repsNum = Math.max(1, Number(d.reps) || 1);
+                  const pbk = perBlockOf(d);
+                  const blockCnt = Math.ceil(repsNum / pbk);
+                  const isBlocked = pbk > 1;
                   return (
                     <div key={d.id} className={`rounded-xl border border-l-4 p-3 space-y-2 ${zs.soft} ${zs.borderL}`}>
-                      {/* 1行目：番号・距離・本数・タイマー起動・削除 */}
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className={`w-6 h-6 rounded-lg font-mono text-xs font-extrabold flex items-center justify-center ${zs.pill}`}>{idx + 1}</span>
+                      {/* 1行目：番号・距離（直接入力＋ステッパー）・本数（直接入力＋ステッパー）・削除 */}
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`w-6 h-6 rounded-lg font-mono text-xs font-extrabold flex items-center justify-center shrink-0 ${zs.pill}`}>{idx + 1}</span>
                           <div className="flex items-center bg-white rounded-lg border border-slate-300 overflow-hidden">
-                            <button onClick={() => stepSet(d.id, 'value', -10, 10, 1000)} className="px-2 py-1 text-slate-600 font-black">−</button>
-                            <span className="px-1.5 font-mono font-black text-sm">{d.value}m</span>
-                            <button onClick={() => stepSet(d.id, 'value', 10, 10, 1000)} className="px-2 py-1 text-slate-600 font-black border-l border-slate-200">＋</button>
+                            <button onClick={() => stepSet(d.id, 'value', -10, 10, 1000)} className="px-2 py-1 text-slate-600 font-black active:bg-slate-100">−</button>
+                            <input type="number" inputMode="numeric" min="10" max="1000" value={d.value}
+                              onChange={(e) => updateSet(d.id, { value: e.target.value === '' ? '' : Number(e.target.value) })}
+                              onBlur={(e) => { if (!Number(e.target.value) || Number(e.target.value) < 10) updateSet(d.id, { value: 10 }); }}
+                              className="w-14 text-center font-mono font-black text-slate-900 border-0 p-0 py-0.5 focus:outline-none focus:bg-indigo-50"
+                              aria-label="距離(m)" />
+                            <span className="text-[11px] font-bold text-slate-400 pr-1">m</span>
+                            <button onClick={() => stepSet(d.id, 'value', 10, 10, 1000)} className="px-2 py-1 text-slate-600 font-black border-l border-slate-200 active:bg-slate-100">＋</button>
                           </div>
                           <div className="flex items-center bg-white rounded-lg border border-slate-300 overflow-hidden">
-                            <button onClick={() => stepSet(d.id, 'reps', -1, 1, 50)} className="px-2 py-1 text-slate-600 font-black">−</button>
-                            <span className="px-1.5 font-mono font-black text-sm">{d.reps}本</span>
-                            <button onClick={() => stepSet(d.id, 'reps', 1, 1, 50)} className="px-2 py-1 text-slate-600 font-black border-l border-slate-200">＋</button>
+                            <button onClick={() => stepSet(d.id, 'reps', -1, 1, 50)} className="px-2 py-1 text-slate-600 font-black active:bg-slate-100">−</button>
+                            <input type="number" inputMode="numeric" min="1" max="50" value={d.reps}
+                              onChange={(e) => {
+                                const v = e.target.value === '' ? '' : Number(e.target.value);
+                                const patch = { reps: v };
+                                if (typeof v === 'number' && v >= 1 && (Number(d.perBlock) || 1) > v) patch.perBlock = v;
+                                updateSet(d.id, patch);
+                              }}
+                              onBlur={(e) => { if (!Number(e.target.value) || Number(e.target.value) < 1) updateSet(d.id, { reps: 1, perBlock: 1 }); }}
+                              className="w-10 text-center font-mono font-black text-slate-900 border-0 p-0 py-0.5 focus:outline-none focus:bg-indigo-50"
+                              aria-label="総本数" />
+                            <span className="text-[11px] font-bold text-slate-400 pr-1">本</span>
+                            <button onClick={() => stepSet(d.id, 'reps', 1, 1, 50)} className="px-2 py-1 text-slate-600 font-black border-l border-slate-200 active:bg-slate-100">＋</button>
                           </div>
                         </div>
-                        <button onClick={() => removeSet(d.id)} className="w-8 h-8 rounded-lg bg-white border border-slate-200 text-slate-400 active:text-rose-600 flex items-center justify-center">
+                        <button onClick={() => removeSet(d.id)} className="w-8 h-8 rounded-lg bg-white border border-slate-200 text-slate-400 active:text-rose-600 flex items-center justify-center shrink-0">
                           <Icon name="trash-can" size={13} />
                         </button>
                       </div>
 
-                      {/* 2行目：目的バッジ・強度・レストタイマー起動 */}
+                      {/* 2行目：目的バッジ・ブロック表示・レストタイマー起動（本数間r / セット間R） */}
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${zs.badge}`}>{setZoneName(d)} {curI}%</span>
+                          {isBlocked && (
+                            <span className="text-[10px] font-extrabold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded border border-amber-300">
+                              {repsNum % pbk === 0 ? `${pbk}本×${blockCnt}set` : `${pbk}本ずつ`}
+                            </span>
+                          )}
                           {d.startMode && <span className="text-[10px] font-bold bg-white px-1.5 py-0.5 rounded border border-slate-200 text-slate-600">{START_LABEL[d.startMode]}</span>}
-                          <button onClick={() => startTimer(rSec, `${d.value}m レスト`)}
-                            className="inline-flex items-center gap-1 text-[11px] font-bold bg-indigo-600 text-white px-2.5 py-1 rounded-lg active:bg-indigo-700 shadow-sm">
-                            <Icon name="play" size={9} />
-                            <span>r={restOf(d)}</span>
-                          </button>
+                          {isBlocked ? (
+                            <>
+                              <button onClick={() => startTimer(rInSec, `${d.value}m 本数間(r)`)}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold bg-sky-600 text-white px-2 py-1 rounded-lg active:bg-sky-700 shadow-sm">
+                                <Icon name="play" size={9} />
+                                <span>本間 r={restInOf(d)}</span>
+                              </button>
+                              <button onClick={() => startTimer(rSec, `${d.value}m セット間(R)`)}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold bg-indigo-600 text-white px-2 py-1 rounded-lg active:bg-indigo-700 shadow-sm">
+                                <Icon name="play" size={9} />
+                                <span>Set間 R={restOf(d)}</span>
+                              </button>
+                            </>
+                          ) : (
+                            <button onClick={() => startTimer(rSec, `${d.value}m レスト`)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold bg-indigo-600 text-white px-2.5 py-1 rounded-lg active:bg-indigo-700 shadow-sm">
+                              <Icon name="play" size={9} />
+                              <span>r={restOf(d)}</span>
+                            </button>
+                          )}
                         </div>
-                        <button onClick={() => setExpandedSetId(isOpen ? null : d.id)} className="text-xs font-bold text-indigo-700 px-2 py-1">
+                        <button onClick={() => setExpandedSetId(isOpen ? null : d.id)} className="text-xs font-bold text-indigo-700 px-2 py-1 shrink-0">
                           {isOpen ? '閉じる ▴' : '詳細 ▾'}
                         </button>
                       </div>
 
-                      {!d.purpose && d.value <= 60 && curI >= 95 && curI < 98 && (
+                      {!d.purpose && Number(d.value) > 0 && Number(d.value) <= 60 && curI >= 95 && curI < 98 && (
                         <div className="text-[11px] text-indigo-700 font-medium">※60m以下・95%以上のため最大スピード判定</div>
                       )}
                       {!d.purpose && zKey === 'ext' && curI >= 76 && curI <= 79 && (
                         <div className="text-[11px] text-amber-800 font-bold">⚠️ 76〜79%はグレーゾーン（テンポは65〜75%推奨）</div>
                       )}
 
-                      {/* 展開詳細：目的・個別強度・スタート・レスト手入力 */}
+                      {/* 展開詳細：目的・個別強度・スタート・セット分割（ブロック）・本数間(r)＆セット間(R)レスト */}
                       {isOpen && (
-                        <div className="pt-2 border-t border-slate-200/80 grid grid-cols-2 gap-2 text-xs">
+                        <div className="pt-2.5 border-t border-slate-200/80 space-y-2.5 text-xs">
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="block">
+                              <span className="text-[11px] font-bold text-slate-600">目的</span>
+                              <select value={d.purpose || ''} onChange={(e) => setSetPurpose(d.id, e.target.value)} className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2 font-bold" style={{ fontSize: '13px' }}>
+                                <option value="">自動（全体{intensity}%）</option>
+                                {LIMIT_ROWS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+                              </select>
+                            </label>
+                            <label className="block">
+                              <span className="text-[11px] font-bold text-slate-600">個別強度(%)</span>
+                              <input type="number" inputMode="numeric" min="50" max="100" placeholder={String(intensity)} value={d.intensity >= 50 ? d.intensity : ''}
+                                onChange={(e) => updateSet(d.id, { intensity: e.target.value === '' ? '' : Number(e.target.value) })}
+                                className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2 text-center font-mono font-bold" />
+                            </label>
+                          </div>
+
+                          {/* ブロック（何本ずつ）＋ 本数間レスト(r) ＋ セット間レスト(R) */}
+                          <div className="rounded-xl bg-white/90 border border-slate-200 p-2.5 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <div className="text-[11px] font-extrabold text-slate-700">セット分割（何本ずつ）</div>
+                                <div className="text-[10px] text-slate-500">
+                                  {isBlocked
+                                    ? (repsNum % pbk === 0 ? `現在：${pbk}本 × ${blockCnt}セット構成` : `現在：${pbk}本ずつ（計${blockCnt}ブロック）`)
+                                    : '2本以上にすると本数間(r)とセット間(R)を分けられます'}
+                                </div>
+                              </div>
+                              <div className="flex items-center bg-slate-50 rounded-lg border border-slate-300 overflow-hidden shrink-0">
+                                <button onClick={() => updateSet(d.id, { perBlock: Math.max(1, pbk - 1) })} className="px-2 py-1 text-slate-600 font-black">−</button>
+                                <input type="number" inputMode="numeric" min="1" max={repsNum} value={pbk}
+                                  onChange={(e) => { const v = Math.max(1, Math.min(Number(e.target.value) || 1, repsNum)); updateSet(d.id, { perBlock: v }); }}
+                                  className="w-10 text-center font-mono font-black text-slate-900 bg-transparent border-0 p-0" />
+                                <span className="text-[10px] font-bold text-slate-400 pr-1">本</span>
+                                <button onClick={() => updateSet(d.id, { perBlock: Math.min(repsNum, pbk + 1) })} className="px-2 py-1 text-slate-600 font-black border-l border-slate-200">＋</button>
+                              </div>
+                            </div>
+
+                            {repsNum >= 4 && !isBlocked && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[10px] font-bold text-slate-400">クイック分割:</span>
+                                {[2, 3].filter(s => repsNum % s === 0 && repsNum / s >= 2).map(s => (
+                                  <button key={s} onClick={() => updateSet(d.id, { perBlock: repsNum / s })}
+                                    className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                                    {repsNum / s}本×{s}set にする
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-2 gap-2 pt-1">
+                              <label className="block">
+                                <span className={`text-[11px] font-bold ${isBlocked ? 'text-sky-800' : 'text-slate-400'}`}>
+                                  本数間レスト (r)
+                                </span>
+                                <input type="text" value={d.restIn || ''}
+                                  onChange={(e) => {
+                                    const patch = { restIn: e.target.value };
+                                    if (e.target.value.trim() && pbk <= 1 && repsNum >= 2) {
+                                      patch.perBlock = repsNum % 2 === 0 && repsNum >= 4 ? repsNum / 2 : repsNum;
+                                    }
+                                    updateSet(d.id, patch);
+                                  }}
+                                  placeholder="例: 3分 / 90秒"
+                                  className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2" style={{ fontSize: '13px' }} />
+                              </label>
+                              <label className="block">
+                                <span className="text-[11px] font-bold text-indigo-800">
+                                  {isBlocked ? 'セット間レスト (R)' : 'レスト指定 (r / R)'}
+                                </span>
+                                <input type="text" value={d.rest || ''}
+                                  onChange={(e) => updateSet(d.id, { rest: e.target.value })}
+                                  placeholder={isBlocked ? '例: 8分 / 10分' : restForDist(zKey, Number(d.value) || 100, limits.restFactor || 1)}
+                                  className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2" style={{ fontSize: '13px' }} />
+                              </label>
+                            </div>
+                          </div>
+
                           <label className="block">
-                            <span className="text-[11px] font-bold text-slate-600">目的</span>
-                            <select value={d.purpose || ''} onChange={(e) => setSetPurpose(d.id, e.target.value)} className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2 font-bold" style={{ fontSize: '13px' }}>
-                              <option value="">自動（全体{intensity}%）</option>
-                              {LIMIT_ROWS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
-                            </select>
-                          </label>
-                          <label className="block">
-                            <span className="text-[11px] font-bold text-slate-600">個別強度(%)</span>
-                            <input type="number" min="50" max="100" placeholder={String(intensity)} value={d.intensity >= 50 ? d.intensity : ''}
-                              onChange={(e) => updateSet(d.id, { intensity: e.target.value === '' ? '' : Number(e.target.value) })}
-                              className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2 text-center font-mono font-bold" />
-                          </label>
-                          <label className="block">
-                            <span className="text-[11px] font-bold text-slate-600">スタート</span>
+                            <span className="text-[11px] font-bold text-slate-600">スタート個別設定</span>
                             <select value={d.startMode || ''} onChange={(e) => updateSet(d.id, { startMode: e.target.value })} className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2 font-bold" style={{ fontSize: '13px' }}>
                               <option value="">標準（{START_LABEL[startMode]}）</option>
                               <option value="blocks">ブロック</option>
                               <option value="stand">スタンディング</option>
                               <option value="fly">フライング</option>
                             </select>
-                          </label>
-                          <label className="block">
-                            <span className="text-[11px] font-bold text-slate-600">レスト指定</span>
-                            <input type="text" value={d.rest || ''} onChange={(e) => updateSet(d.id, { rest: e.target.value })}
-                              placeholder={restForDist(zKey, d.value, limits.restFactor || 1)}
-                              className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2" style={{ fontSize: '13px' }} />
                           </label>
                         </div>
                       )}
@@ -1336,7 +1440,18 @@ function App() {
 
               {/* クイックタイマーボタン（今日のセットのレスト＋定番時間） */}
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                {customDistances.map(d => (
+                {customDistances.map(d => perBlockOf(d) > 1 ? (
+                  <React.Fragment key={d.id}>
+                    <button onClick={() => startTimer(restInSecOf(d), `${d.value}m 本数間(r)`)}
+                      className="shrink-0 px-3 py-2 rounded-xl bg-sky-600 active:bg-sky-500 text-xs font-extrabold">
+                      ▶ {d.value}m 本間({fmtClock(restInSecOf(d))})
+                    </button>
+                    <button onClick={() => startTimer(restSecOf(d), `${d.value}m セット間(R)`)}
+                      className="shrink-0 px-3 py-2 rounded-xl bg-indigo-600 active:bg-indigo-500 text-xs font-extrabold">
+                      ▶ {d.value}m Set間({fmtClock(restSecOf(d))})
+                    </button>
+                  </React.Fragment>
+                ) : (
                   <button key={d.id} onClick={() => startTimer(restSecOf(d), `${d.value}m レスト`)}
                     className="shrink-0 px-3 py-2 rounded-xl bg-indigo-600 active:bg-indigo-500 text-xs font-extrabold">
                     ▶ {d.value}m ({fmtClock(restSecOf(d))})
@@ -1626,7 +1741,9 @@ function App() {
       {/* === 実測タイム入力ボトムシート === */}
       {recordTarget && (() => {
         const { athlete, dist, target } = recordTarget;
-        const reps = dist.reps || 1;
+        const reps = Math.max(1, Number(dist.reps) || 1);
+        const pbk = perBlockOf(dist);
+        const isBlocked = pbk > 1;
         return (
           <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end justify-center" onClick={() => setRecordTarget(null)}>
             <div className="bg-white w-full max-w-lg rounded-t-3xl p-4 pb-8 shadow-2xl space-y-3 max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
@@ -1634,7 +1751,9 @@ function App() {
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-base font-extrabold text-slate-900">{athlete.name}</div>
-                  <div className="text-xs font-bold text-slate-500">{dist.value}m × {reps}本（{setZoneName(dist)} {setI(dist)}%）</div>
+                  <div className="text-xs font-bold text-slate-500">
+                    {dist.value}m × {reps}本{isBlocked ? `（${pbk}本ずつ）` : ''}・{setZoneName(dist)} {setI(dist)}%
+                  </div>
                 </div>
                 <div className="text-right">
                   <div className="text-[10px] font-bold text-slate-400">目標タイム</div>
@@ -1645,25 +1764,52 @@ function App() {
               <div className="space-y-2 pt-1">
                 {Array.from({ length: reps }, (_, k) => {
                   const val = getRecVal(athlete.id, dist.id, k);
+                  const setNo = Math.floor(k / pbk) + 1;
+                  const repInSet = (k % pbk) + 1;
                   return (
-                    <div key={k} className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2">
-                      <span className="w-12 text-xs font-extrabold text-slate-600 text-center">{k + 1}本目</span>
-                      <input type="text" inputMode="decimal" placeholder={target !== '-' ? target : '実測タイム'} value={val}
-                        onChange={(e) => setRecVal(athlete.id, dist.id, k, e.target.value)}
-                        className="flex-1 h-11 rounded-lg border border-slate-300 bg-white px-3 font-mono font-extrabold text-lg text-slate-900" />
-                      <div className="w-16 text-right shrink-0">{diffBadge(val, target)}</div>
-                    </div>
+                    <React.Fragment key={k}>
+                      {isBlocked && repInSet === 1 && (
+                        <div className="text-[11px] font-extrabold text-indigo-700 pt-1">
+                          ■ {setNo}セット目（本間 r={restInOf(dist)} / Set間 R={restOf(dist)}）
+                        </div>
+                      )}
+                      <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2">
+                        <span className="w-14 text-xs font-extrabold text-slate-600 text-center">
+                          {isBlocked ? `${setNo}-${repInSet}` : `${k + 1}本目`}
+                        </span>
+                        <input type="text" inputMode="decimal" placeholder={target !== '-' ? target : '実測タイム'} value={val}
+                          onChange={(e) => setRecVal(athlete.id, dist.id, k, e.target.value)}
+                          className="flex-1 h-11 rounded-lg border border-slate-300 bg-white px-3 font-mono font-extrabold text-lg text-slate-900" />
+                        <div className="w-16 text-right shrink-0">{diffBadge(val, target)}</div>
+                      </div>
+                    </React.Fragment>
                   );
                 })}
               </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-2">
-                <button onClick={() => { startTimer(restSecOf(dist), `${dist.value}m レスト`); setRecordTarget(null); }}
-                  className="py-3 rounded-xl bg-indigo-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5">
-                  <Icon name="stopwatch" size={14} />レストタイマー開始
-                </button>
-                <button onClick={() => setRecordTarget(null)} className="py-3 rounded-xl bg-slate-900 text-white text-xs font-extrabold">完了・閉じる</button>
-              </div>
+              {isBlocked ? (
+                <div className="space-y-2 pt-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button onClick={() => { startTimer(restInSecOf(dist), `${dist.value}m 本数間(r)`); setRecordTarget(null); }}
+                      className="py-2.5 rounded-xl bg-sky-600 text-white text-xs font-extrabold flex items-center justify-center gap-1">
+                      <Icon name="stopwatch" size={13} />本間 r={restInOf(dist)}
+                    </button>
+                    <button onClick={() => { startTimer(restSecOf(dist), `${dist.value}m セット間(R)`); setRecordTarget(null); }}
+                      className="py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold flex items-center justify-center gap-1">
+                      <Icon name="stopwatch" size={13} />Set間 R={restOf(dist)}
+                    </button>
+                  </div>
+                  <button onClick={() => setRecordTarget(null)} className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-xs font-extrabold">完了・閉じる</button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2 pt-2">
+                  <button onClick={() => { startTimer(restSecOf(dist), `${dist.value}m レスト`); setRecordTarget(null); }}
+                    className="py-3 rounded-xl bg-indigo-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5">
+                    <Icon name="stopwatch" size={14} />レストタイマー開始
+                  </button>
+                  <button onClick={() => setRecordTarget(null)} className="py-3 rounded-xl bg-slate-900 text-white text-xs font-extrabold">完了・閉じる</button>
+                </div>
+              )}
             </div>
           </div>
         );
