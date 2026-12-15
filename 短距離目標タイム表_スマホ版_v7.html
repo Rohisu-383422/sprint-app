@@ -1,0 +1,1894 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>短距離目標タイム【スマホ版 v7】</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- FontAwesome -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+  <!-- React & ReactDOM -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+
+  <!-- Babel -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    html, body {
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior-y: contain;
+    }
+    .safe-pb {
+      padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
+    }
+    /* iOS Safari 自動ズーム防止（input/selectは16px基準） */
+    input[type="text"], input[type="number"], input[type="date"], textarea, select {
+      font-size: 16px;
+    }
+    /* ゾーン色付きレンジスライダー（指で掴みやすい大きめツマミ） */
+    input[type="range"].zone-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 12px;
+      border-radius: 9999px;
+      background: linear-gradient(
+        to right,
+        #94a3b8 0%, #94a3b8 29%,
+        #10b981 29%, #10b981 51%,
+        #fcd34d 51%, #fcd34d 59%,
+        #0ea5e9 59%, #0ea5e9 79%,
+        #f59e0b 79%, #f59e0b 89%,
+        #f97316 89%, #f97316 95%,
+        #f43f5e 95%, #f43f5e 100%
+      );
+    }
+    input[type="range"].zone-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 30px;
+      height: 30px;
+      border-radius: 9999px;
+      background: #ffffff;
+      border: 4px solid #312e81;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.35);
+      cursor: pointer;
+    }
+    input[type="range"].zone-slider::-moz-range-thumb {
+      width: 30px;
+      height: 30px;
+      border-radius: 9999px;
+      background: #ffffff;
+      border: 4px solid #312e81;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.35);
+      cursor: pointer;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 font-sans antialiased">
+
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+const Icon = ({ name, size = 16, className = "", title = "" }) => (
+  <i className={`fa-solid fa-${name} ${className}`} style={{ fontSize: size }} title={title}></i>
+);
+
+const initialAthletes = Array.from({ length: 10 }, (_, i) => ({
+  id: i + 1,
+  name: `選手 ${i + 1}`,
+  pb100: '',
+  pb200: '',
+  pb400: '',
+  isPresent: true,
+  level: 3,
+  event: '100',
+}));
+
+// === PC版 v6 と完全共通の定数・計算ロジック ===
+const LEVELS = [
+  { v: 1, label: '入門', factor: 0.6, desc: '競技歴1年未満・初心者' },
+  { v: 2, label: '初級', factor: 0.8, desc: '基礎習得中(1〜2年)' },
+  { v: 3, label: '中級', factor: 1.0, desc: '県大会レベル(標準)' },
+  { v: 4, label: '上級', factor: 1.0, desc: 'ブロック大会レベル' },
+  { v: 5, label: '全国', factor: 1.0, desc: '全国大会出場レベル' },
+];
+
+const SEASONS = [
+  { key: 'base', label: '冬季強化期（11〜2月）', short: '冬季強化' },
+  { key: 'build', label: 'シーズン（3〜10月）', short: 'シーズン' },
+  { key: 'comp', label: '試合期（3〜10月）', short: '試合期' },
+  { key: 'taper', label: '試合前', short: '試合前' },
+  { key: 'restart', label: '再開期', short: '再開期' },
+];
+
+const DEFAULT_LIMITS = {
+  weekly: { on: false, maxHighDays: 3, cap: 3.5, matchLoad: 1.0 },
+  timing: { warmup: 30, cooldown: 10, maxMin: 120 },
+  ver: 10,
+  checkRep: true,
+  repDist: {
+    rec: [600, 800, 1000, 1000, 1000],
+    ext: [200, 300, 400, 400, 400],
+    int: [200, 250, 350, 350, 350],
+    se:  [120, 150, 250, 250, 250],
+    se2: [100, 120, 250, 250, 250],
+    max: [40,  50,  80,  80,  80],
+  },
+  eventRep: [1, 1.25, 1.6],
+  restFactor: 1,
+  mixRelief: 0.85,
+  capLv4: {
+    rec: [3000, 3000],
+    ext: [1800, 2000],
+    int: [1500, 2200],
+    se:  [700,  900],
+    se2: [500,  800],
+    max: [300,  300],
+  },
+  capWinter: {
+    rec: [3000, 3000],
+    ext: [2800, 3500],
+    int: [1800, 2400],
+    se:  [700,  900],
+    se2: [450,  700],
+    max: [280,  280],
+  },
+  factors: [0.6, 0.8, 1.0, 1.0, 1.0],
+  maxReps: [5, 6, 10, 10, 10],
+  season: {
+    base:    [1,   1],
+    build:   [1,   1],
+    comp:    [0.8, 0.75],
+    taper:   [0.5, 0.6],
+    restart: [0.6, 0.4],
+  },
+};
+
+const ZONE_STYLE = {
+  rec: { badge: 'bg-slate-100 text-slate-800 border-slate-300', pill: 'bg-slate-600 text-white', soft: 'bg-slate-50 border-slate-200', borderL: 'border-l-slate-500', dot: 'bg-slate-400', active: 'bg-slate-700 text-white border-slate-700' },
+  ext: { badge: 'bg-emerald-50 text-emerald-900 border-emerald-300', pill: 'bg-emerald-600 text-white', soft: 'bg-emerald-50/70 border-emerald-200', borderL: 'border-l-emerald-500', dot: 'bg-emerald-500', active: 'bg-emerald-600 text-white border-emerald-600' },
+  int: { badge: 'bg-sky-50 text-sky-900 border-sky-300', pill: 'bg-sky-600 text-white', soft: 'bg-sky-50/70 border-sky-200', borderL: 'border-l-sky-500', dot: 'bg-sky-500', active: 'bg-sky-600 text-white border-sky-600' },
+  se:  { badge: 'bg-amber-50 text-amber-950 border-amber-300', pill: 'bg-amber-500 text-white', soft: 'bg-amber-50/70 border-amber-200', borderL: 'border-l-amber-500', dot: 'bg-amber-500', active: 'bg-amber-500 text-white border-amber-500' },
+  se2: { badge: 'bg-orange-50 text-orange-950 border-orange-300', pill: 'bg-orange-600 text-white', soft: 'bg-orange-50/70 border-orange-200', borderL: 'border-l-orange-500', dot: 'bg-orange-500', active: 'bg-orange-600 text-white border-orange-600' },
+  max: { badge: 'bg-rose-50 text-rose-900 border-rose-300', pill: 'bg-rose-600 text-white', soft: 'bg-rose-50/70 border-rose-200', borderL: 'border-l-rose-500', dot: 'bg-rose-500', active: 'bg-rose-600 text-white border-rose-600' },
+};
+
+const PURPOSES = {
+  rec: { title: '回復', intensity: '〜60%', aim: '疲労回復・血流促進・リラックスフォーム確認' },
+  ext: { title: 'テンポ', intensity: '65〜75%', aim: '有酸素基盤・回復力向上・フォーム修正' },
+  int: { title: 'インテンシブ', intensity: '80〜90%', aim: '解糖系容量拡張・乳酸耐性の土台づくり' },
+  se:  { title: 'スピード持久', intensity: '90〜100%', aim: 'トップスピードの維持（100m後半・200m失速防止）' },
+  se2: { title: '特殊持久', intensity: '90〜100%', aim: 'レース本番の強烈な乳酸蓄積への適応' },
+  max: { title: '最大スピード', intensity: '95〜100%', aim: '最高速度向上・神経系の最大出力刺激' },
+};
+
+const PURPOSE_STD = { rec: 55, ext: 70, int: 85, se: 92, se2: 96, max: 99 };
+const PURPOSE_RANGE = { rec: [50, 60], ext: [65, 75], int: [80, 90], se: [90, 100], se2: [90, 100], max: [95, 100] };
+const LIMIT_ROWS = [
+  ['rec', '回復', '〜64%'],
+  ['ext', 'テンポ', '65〜79%'],
+  ['int', 'インテンシブ', '80〜89%'],
+  ['se',  'スピード持久', '90〜94%'],
+  ['se2', '特殊持久', '95〜97%'],
+  ['max', '最大スピード', '98%〜'],
+];
+const QUICK_DISTS = [30, 50, 60, 100, 120, 150, 200, 250, 300];
+const EVENTS = [{ key: '100', label: '100m系' }, { key: '200', label: '200m系' }, { key: '400', label: '400m系' }];
+const START_LABEL = { blocks: 'ブロック', stand: 'スタンディング', fly: 'フライング' };
+const WEEKDAY = ['月', '火', '水', '木', '金', '土', '日'];
+const WEEK_W = { rec: 0.2, ext: 0.4, int: 0.7, se: 1.0, se2: 1.2, max: 1.0 };
+const HIGH_ZONES = ['se', 'se2', 'max'];
+
+const PROFILES = {
+  beginner: { label: '初心者中心', capScale: 1.0, factors: [0.5, 0.7, 1.0, 1.0, 1.0], maxReps: [4, 5, 10, 10, 10], weekly: { maxHighDays: 2, cap: 3.5 } },
+  standard: { label: '標準', capScale: 1.0, factors: [0.6, 0.8, 1.0, 1.0, 1.0], maxReps: [5, 6, 10, 10, 10], weekly: { maxHighDays: 3, cap: 3.5 } },
+  advanced: { label: '強化（経験者）', capScale: 1.15, factors: [0.7, 0.9, 1.0, 1.0, 1.0], maxReps: [6, 8, 12, 12, 12], weekly: { maxHighDays: 3, cap: 4.0 } },
+};
+const scaleCaps = (scale, key = 'capLv4') => Object.fromEntries(Object.entries(DEFAULT_LIMITS[key]).map(([k, v]) => [k, v.map(x => Math.round(x * scale / 10) * 10)]));
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const ymd = (dt) => `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+const parseYmd = (str) => { const [y, m, d] = String(str).split('-').map(Number); return y ? new Date(y, m - 1, d) : new Date(); };
+const weekDaysOf = (str) => { const dt = parseYmd(str); const dow = (dt.getDay() + 6) % 7; return Array.from({ length: 7 }, (_, i) => ymd(new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - dow + i))); };
+
+const zoneKey = (I, d) => {
+  if (d > 0 && d <= 60 && I >= 95) return 'max';
+  if (d > 150 && I >= 98) return 'se2';
+  return I >= 98 ? 'max' : I >= 95 ? 'se2' : I >= 90 ? 'se' : I >= 80 ? 'int' : I >= 65 ? 'ext' : 'rec';
+};
+const evIdx = (ev) => Math.max(0, EVENTS.findIndex(e => e.key === ev));
+const maxRepDistZ = (L, z, lv, ev) => {
+  if (!L.checkRep) return 9999;
+  const base = L.repDist[z][lv - 1];
+  const m = (z === 'ext' || z === 'int' || z === 'se' || z === 'se2') ? (L.eventRep || DEFAULT_LIMITS.eventRep)[evIdx(ev)] : 1;
+  return Math.round(base * m / 10) * 10;
+};
+const ZONES = [
+  { min: 98, name: '最大スピード', key: 'max' },
+  { min: 95, name: '特殊持久', key: 'se2' },
+  { min: 90, name: 'スピード持久', key: 'se' },
+  { min: 80, name: 'インテンシブ', key: 'int' },
+  { min: 65, name: 'テンポ', key: 'ext' },
+  { min: 0,  name: '回復', key: 'rec' },
+];
+const zoneOf = (I) => ZONES.find(z => I >= z.min);
+
+const parseTime = (v) => {
+  if (v === null || v === undefined) return NaN;
+  let str = String(v).trim()
+    .replace(/[０-９．，]/g, c => (c === '．' || c === '，') ? '.' : String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/,/g, '.')
+    .replace(/：/g, ':')
+    .replace(/[秒″"”](?=\d)/g, '.')
+    .replace(/[分′'’]/g, ':')
+    .replace(/[秒″"”\s]/g, '');
+  if (/^\d+\.\d+\.\d+$/.test(str)) str = str.replace('.', ':');
+  if (str.endsWith(':')) str = str.slice(0, -1);
+  if (str.includes(':')) {
+    const [m, sec] = str.split(':');
+    return (parseFloat(m) || 0) * 60 + (parseFloat(sec) || 0);
+  }
+  return parseFloat(str);
+};
+const fmtTime = (x) => { const r = Math.round(x * 100) / 100; if (r < 60) return r.toFixed(2); const m = Math.floor(r / 60); return `${m}:${(r - m * 60).toFixed(2).padStart(5, '0')}`; };
+const fmtSplit = (x) => { const r = Math.round(x * 10) / 10; if (r < 60) return r.toFixed(1); const m = Math.floor(r / 60); return `${m}:${(r - m * 60).toFixed(1).padStart(4, '0')}`; };
+const fmtSec = (x) => x < 120 ? `${Math.max(10, Math.round(x / 10) * 10)}秒` : `${Math.round(x / 30) / 2}分`;
+const fmtClock = (sec) => { const s = Math.max(0, Math.floor(sec)); const m = Math.floor(s / 60); return `${m}:${pad2(s % 60)}`; };
+
+const restRange = (z, d) => {
+  if (z === 'max') return d <= 60 ? [Math.max(120, d * 6), Math.max(180, d * 9)] : d <= 150 ? [480, 720] : [900, 1500];
+  if (z === 'se2') return d <= 100 ? [480, 720] : d <= 150 ? [600, 900] : d <= 300 ? [900, 1200] : [1200, 1500];
+  if (z === 'se')  return d <= 60  ? [180, 300] : d <= 150 ? [300, 600] : d <= 250 ? [480, 720] : [600, 900];
+  if (z === 'int') return d <= 150 ? [120, 180] : d <= 250 ? [180, 240] : [240, 360];
+  if (z === 'ext') return [30, 90];
+  return null;
+};
+const restForDist = (z, d, f = 1) => {
+  const r = restRange(z, d);
+  if (!r) return 'ウォークバック';
+  const a = fmtSec(r[0] * f), b = fmtSec(r[1] * f);
+  const txt = a.slice(-1) === b.slice(-1) ? `${a.slice(0, -1)}〜${b}` : `${a}〜${b}`;
+  return z === 'ext' ? `${txt}（ウォーク可）` : txt;
+};
+
+// 簡易ビープ音（タイマー完了時）
+const playBeep = () => {
+  try {
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200, 100, 300]);
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    [0, 0.22, 0.44].forEach((offset, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = idx === 2 ? 1046 : 880;
+      gain.gain.value = 0.18;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + offset);
+      osc.stop(ctx.currentTime + offset + 0.16);
+    });
+  } catch (e) {}
+};
+
+function App() {
+  // === PC版と共通の永続状態 ===
+  const [athletes, setAthletes] = useState(() => {
+    try {
+      const saved = localStorage.getItem('sprint_athletes');
+      if (saved) {
+        const p = JSON.parse(saved);
+        if (Array.isArray(p)) return p.map(a => ({ ...a, isPresent: a.isPresent !== false, level: a.level || 3, event: a.event || '100' }));
+      }
+      return initialAthletes;
+    } catch (e) { return initialAthletes; }
+  });
+  const [intensity, setIntensity] = useState(() => { try { return localStorage.getItem('sprint_intensity') ? Number(localStorage.getItem('sprint_intensity')) : 85; } catch (e) { return 85; } });
+  const [customDistances, setCustomDistances] = useState(() => {
+    try {
+      const saved = localStorage.getItem('sprint_custom_distances');
+      if (saved) { const p = JSON.parse(saved); if (Array.isArray(p)) return p.map(d => ({ ...d, reps: d.reps || 1 })); }
+      return [{ id: 1, value: 250, reps: 2 }, { id: 2, value: 150, reps: 3 }];
+    } catch (e) { return [{ id: 1, value: 250, reps: 2 }, { id: 2, value: 150, reps: 3 }]; }
+  });
+  const [surface, setSurface] = useState(() => { try { return localStorage.getItem('sprint_surface') || 'tartan'; } catch (e) { return 'tartan'; } });
+  const [shoe, setShoe] = useState(() => { try { return localStorage.getItem('sprint_shoe') || 'spike'; } catch (e) { return 'spike'; } });
+  const [climate, setClimate] = useState(() => { try { return localStorage.getItem('sprint_climate') || 'optimal'; } catch (e) { return 'optimal'; } });
+  const [timingMode, setTimingMode] = useState(() => { try { return localStorage.getItem('sprint_timing_mode') || 'manual'; } catch (e) { return 'manual'; } });
+  const [savedMenus, setSavedMenus] = useState(() => { try { const p = JSON.parse(localStorage.getItem('sprint_saved_menus')); return Array.isArray(p) ? p : []; } catch (e) { return []; } });
+  const [groupSize, setGroupSize] = useState(() => { try { return Number(localStorage.getItem('sprint_group_size')) || 4; } catch (e) { return 4; } });
+  const [groupBaseDist, setGroupBaseDist] = useState(() => { try { return localStorage.getItem('sprint_group_base') || '100'; } catch (e) { return '100'; } });
+  const [showSplits, setShowSplits] = useState(() => { try { return JSON.parse(localStorage.getItem('sprint_show_splits')) || false; } catch (e) { return false; } });
+  const [season, setSeason] = useState(() => { try { return localStorage.getItem('sprint_season') || 'build'; } catch (e) { return 'build'; } });
+  const [startMode, setStartMode] = useState(() => { try { return localStorage.getItem('sprint_start_mode') || 'blocks'; } catch (e) { return 'blocks'; } });
+  const [formFactor, setFormFactor] = useState(() => { try { return Number(localStorage.getItem('sprint_form')) || 1; } catch (e) { return 1; } });
+  const [weeklyLog, setWeeklyLog] = useState(() => { try { return JSON.parse(localStorage.getItem('sprint_weekly_log')) || {}; } catch (e) { return {}; } });
+  const [purposeNotes, setPurposeNotes] = useState(() => { try { return JSON.parse(localStorage.getItem('sprint_purpose_notes')) || {}; } catch (e) { return {}; } });
+  const [limits, setLimits] = useState(() => {
+    try {
+      const sv = JSON.parse(localStorage.getItem('sprint_limits_v2'));
+      if (sv) return {
+        ...DEFAULT_LIMITS, ...sv,
+        repDist: sv.ver >= 10 ? { ...DEFAULT_LIMITS.repDist, ...(sv.repDist || {}) } : DEFAULT_LIMITS.repDist,
+        factors: (sv.ver >= 7 && sv.factors) ? sv.factors : DEFAULT_LIMITS.factors,
+        maxReps: (sv.ver >= 7 && sv.maxReps) ? sv.maxReps : DEFAULT_LIMITS.maxReps,
+        capLv4: (sv.ver >= 10 && sv.capLv4) ? { ...DEFAULT_LIMITS.capLv4, ...sv.capLv4 } : DEFAULT_LIMITS.capLv4,
+        capWinter: (sv.ver >= 10 && sv.capWinter) ? { ...DEFAULT_LIMITS.capWinter, ...sv.capWinter } : DEFAULT_LIMITS.capWinter,
+        season: (sv.ver >= 10 && sv.season) ? { ...DEFAULT_LIMITS.season, ...sv.season } : DEFAULT_LIMITS.season,
+        ver: DEFAULT_LIMITS.ver,
+      };
+    } catch (e) {}
+    return DEFAULT_LIMITS;
+  });
+
+  // === スマホ版専用データ（PC版バックアップの extraBackup とそのまま相互保持されるキー名！） ===
+  // practiceTimes: { [dateStr]: { [`${athleteId}_${setId}_${repIdx}`]: "12.45" } }
+  const [practiceTimes, setPracticeTimes] = useState(() => { try { return JSON.parse(localStorage.getItem('sprint_practice_times')) || {}; } catch (e) { return {}; } });
+  // practiceHistory: [{ id, date, totalVolume, intensity, sets, cond, recordedCount, records }]
+  const [practiceHistory, setPracticeHistory] = useState(() => { try { const p = JSON.parse(localStorage.getItem('sprint_practice_history')); return Array.isArray(p) ? p : []; } catch (e) { return []; } });
+  // groupManual: { [athleteId]: groupIndex (0=A, 1=B...) }
+  const [groupManual, setGroupManual] = useState(() => { try { return JSON.parse(localStorage.getItem('sprint_group_manual')) || {}; } catch (e) { return {}; } });
+
+  // 自動保存
+  useEffect(() => {
+    try {
+      localStorage.setItem('sprint_athletes', JSON.stringify(athletes));
+      localStorage.setItem('sprint_intensity', String(intensity));
+      localStorage.setItem('sprint_custom_distances', JSON.stringify(customDistances));
+      localStorage.setItem('sprint_surface', surface);
+      localStorage.setItem('sprint_shoe', shoe);
+      localStorage.setItem('sprint_climate', climate);
+      localStorage.setItem('sprint_timing_mode', timingMode);
+      localStorage.setItem('sprint_saved_menus', JSON.stringify(savedMenus));
+      localStorage.setItem('sprint_group_size', String(groupSize));
+      localStorage.setItem('sprint_group_base', groupBaseDist);
+      localStorage.setItem('sprint_show_splits', JSON.stringify(showSplits));
+      localStorage.setItem('sprint_season', season);
+      localStorage.setItem('sprint_start_mode', startMode);
+      localStorage.setItem('sprint_form', String(formFactor));
+      localStorage.setItem('sprint_limits_v2', JSON.stringify(limits));
+      localStorage.setItem('sprint_weekly_log', JSON.stringify(weeklyLog));
+      localStorage.setItem('sprint_purpose_notes', JSON.stringify(purposeNotes));
+      localStorage.setItem('sprint_practice_times', JSON.stringify(practiceTimes));
+      localStorage.setItem('sprint_practice_history', JSON.stringify(practiceHistory));
+      localStorage.setItem('sprint_group_manual', JSON.stringify(groupManual));
+    } catch (e) {}
+  }, [athletes, intensity, customDistances, surface, shoe, climate, timingMode, savedMenus, groupSize, groupBaseDist, showSplits, season, startMode, formFactor, limits, weeklyLog, purposeNotes, practiceTimes, practiceHistory, groupManual]);
+
+  // === UI状態 ===
+  const [tab, setTab] = useState('menu'); // 'menu' | 'times' | 'groups' | 'roster' | 'more'
+  const [practiceDate, setPracticeDate] = useState(() => ymd(new Date()));
+  const [toast, setToast] = useState('');
+  const [selectedGroupIdx, setSelectedGroupIdx] = useState(0);
+  const [timeFilter, setTimeFilter] = useState('present'); // 'present' | 'flagged' | '100' | '200' | '400'
+  const [searchText, setSearchText] = useState('');
+  const [editingAthleteId, setEditingAthleteId] = useState(null);
+  const [recordTarget, setRecordTarget] = useState(null); // { athlete, dist } ボトムシート計測用
+  const [expandedSetId, setExpandedSetId] = useState(null);
+  const [showLineSheet, setShowLineSheet] = useState(false);
+  const [lineMode, setLineMode] = useState('groups'); // 'list' | 'groups' | 'results'
+  const [showMoreEnv, setShowMoreEnv] = useState(false);
+
+  // === レストタイマー状態 ===
+  const [timerTotal, setTimerTotal] = useState(0);
+  const [timerLeft, setTimerLeft] = useState(0);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [timerLabel, setTimerLabel] = useState('');
+  const timerEndRef = useRef(null);
+
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = setInterval(() => {
+      const rem = Math.ceil((timerEndRef.current - Date.now()) / 1000);
+      if (rem <= 0) {
+        setTimerLeft(0);
+        setTimerRunning(false);
+        playBeep();
+        showToast(`⏰ レスト終了！（${timerLabel || 'タイマー'}）`);
+      } else {
+        setTimerLeft(rem);
+      }
+    }, 250);
+    return () => clearInterval(id);
+  }, [timerRunning, timerLabel]);
+
+  const startTimer = (sec, label = '') => {
+    const s = Math.max(10, Math.round(sec));
+    setTimerTotal(s);
+    setTimerLeft(s);
+    setTimerLabel(label);
+    timerEndRef.current = Date.now() + s * 1000;
+    setTimerRunning(true);
+    showToast(`⏱ ${fmtClock(s)} タイマー開始`);
+  };
+  const toggleTimer = () => {
+    if (timerLeft <= 0) return;
+    if (timerRunning) {
+      setTimerRunning(false);
+    } else {
+      timerEndRef.current = Date.now() + timerLeft * 1000;
+      setTimerRunning(true);
+    }
+  };
+  const addTimerSec = (delta) => {
+    const next = Math.max(0, timerLeft + delta);
+    setTimerLeft(next);
+    if (next > timerTotal) setTimerTotal(next);
+    if (timerRunning) timerEndRef.current = Date.now() + next * 1000;
+  };
+  const clearTimer = () => { setTimerRunning(false); setTimerLeft(0); setTimerTotal(0); setTimerLabel(''); };
+
+  const fileInputRef = useRef(null);
+  const csvInputRef = useRef(null);
+
+  const showToast = (msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 2500);
+  };
+
+  // === ボリューム・タイム計算ロジック（PC版v6完全一致） ===
+  const totalVolume = customDistances.reduce((sum, d) => sum + ((Number(d.value) || 0) * Math.max(1, Number(d.reps) || 1)), 0);
+  const coldFactor = climate === 'cold' ? 0.9 : 1.0;
+  const seasonFactorAt = (I) => {
+    const [lo, hi] = (limits.season || DEFAULT_LIMITS.season)[season] || [1, 1];
+    const t = Math.min(1, Math.max(0, (I - 85) / 10));
+    return Number((lo + (hi - lo) * t).toFixed(2));
+  };
+  const setI = (d) => { const v = Number(d.intensity); return v >= 50 && v <= 100 ? v : intensity; };
+  const zoneOfSet = (d) => (d.purpose && PURPOSES[d.purpose]) ? d.purpose : zoneKey(setI(d), d.value);
+  const setZoneName = (d) => (LIMIT_ROWS.find(r => r[0] === zoneOfSet(d)) || [0, ''])[1];
+  const levelOf = (lv) => LEVELS.find(l => l.v === lv) || LEVELS[2];
+  const levelFactorAt = (lv, I) => {
+    const f0 = limits.factors[lv - 1] || levelOf(lv).factor;
+    const w = Math.min(1, Math.max(0, (I - 60) / 30));
+    return 1 + (f0 - 1) * w;
+  };
+  const capTable = () => season === 'base' ? (limits.capWinter || DEFAULT_LIMITS.capWinter) : (limits.capLv4 || DEFAULT_LIMITS.capLv4);
+  const capForI = (lv, ev, I, z) => {
+    const base = capTable()[z || zoneKey(I)][ev === '400' ? 1 : 0];
+    return Math.max(50, Math.round(base * levelFactorAt(lv, I) * coldFactor * seasonFactorAt(I) / 10) * 10);
+  };
+  const restOf = (d) => (d.rest && d.rest.trim()) ? d.rest.trim() : restForDist(zoneOfSet(d), d.value, limits.restFactor || 1);
+
+  const toSec = (txt) => {
+    const t = String(txt || '').replace(/（.*?）|\(.*?\)/g, '');
+    const ms = [...t.matchAll(/(\d+(?:\.\d+)?)\s*(分|秒)?/g)].map(m => ({ v: Number(m[1]), u: m[2] || null }));
+    if (!ms.length) return null;
+    let unit = null;
+    for (let i = ms.length - 1; i >= 0; i--) { if (ms[i].u) unit = ms[i].u; else ms[i].u = unit || '分'; }
+    const secs = ms.map(m => m.u === '分' ? m.v * 60 : m.v);
+    return secs.reduce((a, b) => a + b, 0) / secs.length;
+  };
+  const restSecOf = (d) => { const v = toSec(restOf(d)); return v !== null ? v : Math.max(45, Math.round((Number(d.value) || 100) / 1.3)); };
+  const restInOf = (d) => (d.restIn && d.restIn.trim()) ? d.restIn.trim() : '1分';
+  const restInSecOf = (d) => { const v = (d.restIn || '').trim() ? toSec(d.restIn) : null; return v !== null ? v : 60; };
+  const perBlockOf = (d) => Math.max(1, Math.min(Number(d.perBlock) || 1, Math.max(1, Number(d.reps) || 1)));
+
+  const statusOf = (lv, ev) => {
+    const sets = customDistances.map(d => ({ d, I: setI(d), z: zoneOfSet(d), vol: (Number(d.value) || 0) * Math.max(1, Number(d.reps) || 1) }));
+    const shareOf = (f) => sets.filter(f).reduce((sum, x) => sum + x.vol / capForI(lv, ev, x.I, x.z), 0);
+    const kinds = new Set(sets.filter(x => x.z !== 'rec' && x.vol > 0).map(x => x.z)).size;
+    const share = shareOf(x => x.z === 'rec') + (kinds >= 2 ? (limits.mixRelief ?? DEFAULT_LIMITS.mixRelief) : 1) * shareOf(x => x.z !== 'rec');
+    const cap = share > 0 ? Math.round(totalVolume / share / 10) * 10 : capForI(lv, ev, intensity);
+    const bad = sets.find(x => x.d.value > maxRepDistZ(limits, x.z, lv, ev));
+    const longRep = !!bad;
+    const badInfo = bad ? { dist: bad.d.value, limit: maxRepDistZ(limits, bad.z, lv, ev) } : null;
+    const repsMax = (limits.maxReps || DEFAULT_LIMITS.maxReps)[lv - 1];
+    const highReps = sets.filter(x => x.z === 'se2' || x.z === 'max').reduce((n, x) => n + (x.d.reps || 1), 0);
+    const repsOver = limits.checkRep && highReps > repsMax;
+    let status = share > 1.25 ? 'danger' : share > 1 ? 'warning' : 'safe';
+    if (status === 'safe' && (longRep || repsOver)) status = 'warning';
+    const reasons = [
+      share > 1 ? `総量${Math.round(share * 100)}%` : '',
+      longRep ? `1本${badInfo.dist}m>${badInfo.limit}m` : '',
+      repsOver ? `${highReps}本>${repsMax}本` : '',
+    ].filter(Boolean);
+    return { cap, share, longRep, badInfo, repsOver, highReps, status, reasons };
+  };
+
+  const isUnusedAthlete = (a) => (!a.name || a.name.trim() === '' || a.name === `選手 ${a.id}`) && !a.pb100 && !a.pb200 && !a.pb400;
+  const activeAthletes = athletes.filter(a => a.isPresent !== false && a.name.trim() !== '' && !isUnusedAthlete(a));
+  const evals = activeAthletes.map(a => ({ a, ...statusOf(a.level || 3, a.event) }));
+  const flagged = evals.filter(e => e.status !== 'safe');
+  const hasDanger = flagged.some(e => e.status === 'danger');
+  const majority = evals.length > 0 && flagged.length / evals.length >= 0.5;
+  const volumeStatus = flagged.length === 0 ? 'safe' : majority ? (hasDanger ? 'danger' : 'warning') : (hasDanger ? 'warning' : 'notice');
+  const loadRatio = Math.round((evals.length ? Math.max(...evals.map(e => e.share)) : statusOf(3, '100').share) * 100);
+
+  const vsMeta = {
+    danger:  { box: 'bg-rose-50 border-rose-300 text-rose-900', chip: 'bg-rose-600 text-white', bar: 'bg-rose-500', label: '危険・超過', icon: 'triangle-exclamation' },
+    warning: { box: 'bg-amber-50 border-amber-300 text-amber-950', chip: 'bg-amber-500 text-white', bar: 'bg-amber-500', label: '注意・超過', icon: 'circle-exclamation' },
+    notice:  { box: 'bg-sky-50 border-sky-200 text-sky-900', chip: 'bg-sky-600 text-white', bar: 'bg-sky-500', label: `一部超過(${flagged.length}名)`, icon: 'circle-info' },
+    safe:    { box: 'bg-emerald-50 border-emerald-200 text-emerald-900', chip: 'bg-emerald-600 text-white', bar: 'bg-emerald-500', label: '適正内', icon: 'circle-check' },
+  }[volumeStatus];
+
+  // === タイム算出関数 ===
+  const TAU = 1.2, RT = 0.15;
+  const timeForDist = (d, vmax) => {
+    let lo = 0, hi = 60;
+    for (let k = 0; k < 50; k++) {
+      const mid = (lo + hi) / 2;
+      if (vmax * (mid - TAU * (1 - Math.exp(-mid / TAU))) < d) lo = mid; else hi = mid;
+    }
+    return (lo + hi) / 2;
+  };
+  const vmaxFrom100 = (t100) => 100 / Math.max(t100 - RT - TAU, 5);
+  const envMultiplier = (s, sh, c) => 1 + (s === 'dirt' ? 0.022 : 0) + (sh === 'running' ? 0.017 : 0) + (c === 'cold' ? 0.013 : 0);
+  const accOf = (d) => d <= 100 ? 1.35 : 1.35 + Math.min(0.65, ((d - 100) / 300) * 0.65);
+  let startOverride = null;
+  const curStart = () => startOverride || startMode;
+  const startAddOf = () => curStart() === 'stand' ? 0.25 : 0;
+  const finish = (t, tm, fly) => { const x = fly ? t : (tm === 'manual' ? t - 0.24 : t) + startAddOf(); return x <= 0 ? "-" : fmtTime(x); };
+
+  const calculateTarget = (pb, I, d, s, sh, c, tm) => {
+    I = Math.min(100, Math.max(50, Number(I) || 85));
+    const time = parseTime(pb) / formFactor;
+    if (!(time > 0)) return "-";
+    const a = accOf(d);
+    if (time <= a) return "-";
+    return finish(((time - a) / (I / 100) + a) * envMultiplier(s, sh, c), tm);
+  };
+
+  const timeAtDist = (p100, p200, p400, d) => {
+    const pts = [[100, parseTime(p100)], [200, parseTime(p200)], [400, parseTime(p400)]].filter(p => p[1] > 0);
+    if (!pts.length) return null;
+    if (pts.length === 1) return pts[0][1] * Math.pow(d / pts[0][0], 1.08);
+    let i = 0;
+    while (i < pts.length - 2 && d > pts[i + 1][0]) i++;
+    const [d1, t1] = pts[i], [d2, t2] = pts[i + 1];
+    let b = Math.log(t2 / t1) / Math.log(d2 / d1);
+    if (d > d2) { b = Math.min(1.25, Math.max(b, 1.15)); return t2 * Math.pow(d / d2, b); }
+    b = d >= d1 ? Math.min(2, Math.max(0.5, b)) : Math.min(1.25, Math.max(1.0, b));
+    return t1 * Math.pow(d / d1, b);
+  };
+
+  const calculateCustomTarget0 = (p100, p200, p400, I, d, s, sh, c, tm, zone) => {
+    if (!d || isNaN(d) || d <= 0) return "-";
+    I = Math.min(100, Math.max(50, Number(I) || 85));
+    if (zone ? (zone === 'rec' || zone === 'ext' || zone === 'int') : I < 90) {
+      let t200 = parseTime(p200);
+      if (!(t200 > 0)) t200 = timeAtDist(p100, p200, p400, 200) || NaN;
+      if (!(t200 > 0)) return "-";
+      let v = 200 / (t200 / formFactor);
+      if (d > 200) { const base = timeAtDist(p100, p200, p400, d); if (!base) return "-"; v = d / (base / formFactor); }
+      let t = d / (v * I / 100);
+      if (d < 100 && curStart() !== 'fly') {
+        const t100 = parseTime(p100) > 0 ? parseTime(p100) : t200 / 2.06;
+        t = Math.max(t, RT + timeForDist(d, vmaxFrom100(t100 / formFactor) * I / 100));
+      }
+      return finish(t * envMultiplier(s, sh, c), tm, d < 100 && curStart() === 'fly');
+    }
+    if (d < 100) {
+      let t100 = parseTime(p100);
+      if (!(t100 > 0)) { const t200 = parseTime(p200), t400 = parseTime(p400); t100 = t200 > 0 ? t200 / 2.06 : (t400 > 0 ? t400 / 4.6 : NaN); }
+      if (!(t100 > 0)) return "-";
+      const t100f = t100 / formFactor;
+      if (curStart() === 'fly') return finish(d / (vmaxFrom100(t100f) * I / 100) * envMultiplier(s, sh, c), tm, true);
+      return finish((RT + timeForDist(d, vmaxFrom100(t100f) * I / 100)) * envMultiplier(s, sh, c), tm);
+    }
+    const base = timeAtDist(p100, p200, p400, d);
+    return base ? calculateTarget(base, I, d, s, sh, c, tm) : "-";
+  };
+
+  const calculateCustomTarget = (p100, p200, p400, I, d, s, sh, c, tm, zone, st) => {
+    const prevStart = startOverride;
+    startOverride = st || null;
+    try {
+      const Ic = Math.min(100, Math.max(50, Number(I) || 85));
+      const effZone = zone || zoneKey(Ic, d);
+      if (effZone === 'int' && Ic > 80) {
+        const w = Math.min(1, (Ic - 80) / 10);
+        const p = calculateCustomTarget0(p100, p200, p400, Ic, d, s, sh, c, tm, 'int');
+        const q = calculateCustomTarget0(p100, p200, p400, Ic, d, s, sh, c, tm, 'se');
+        const pv = parseTime(p), qv = parseTime(q);
+        if (!(pv > 0) || !(qv > 0)) return p;
+        return fmtTime((1 - w) * pv + w * qv);
+      }
+      return calculateCustomTarget0(p100, p200, p400, Ic, d, s, sh, c, tm, effZone);
+    } finally {
+      startOverride = prevStart;
+    }
+  };
+
+  const getSplits = (totalTimeStr, distance) => {
+    const t = parseTime(totalTimeStr);
+    if (!t || isNaN(t) || distance <= 100) return [];
+    if (distance === 200) return [`100m: ${fmtSplit(t * 0.51)}`];
+    if (distance === 250) return [`100m: ${fmtSplit(t * 0.38)}`, `200m: ${fmtSplit(t * 0.77)}`];
+    if (distance === 300) return [`100m: ${fmtSplit(t * 0.32)}`, `200m: ${fmtSplit(t * 0.65)}`];
+    if (distance === 400) return [`100m: ${fmtSplit(t * 0.235)}`, `200m: ${fmtSplit(t * 0.485)}`, `300m: ${fmtSplit(t * 0.74)}`];
+    const out = [];
+    for (let m = 100; m < distance; m += 100) out.push(`${m}m: ${fmtSplit(t * (m / distance) + (m === 100 ? 0.3 : 0))}`);
+    return out;
+  };
+
+  // === 所要時間 ===
+  const tm2 = { warmup: 30, cooldown: 10, maxMin: 120, ...(limits.timing || {}) };
+  const mainSec = customDistances.reduce((acc, d, i) => {
+    const reps = Math.max(1, Number(d.reps) || 1), pbk = perBlockOf(d), blocks = Math.ceil(reps / pbk);
+    const run = reps * ((Number(d.value) || 0) * 0.16);
+    const rIn = restInSecOf(d);
+    const rOut = restSecOf(d);
+    return acc + run + (reps - blocks) * rIn + (blocks - 1) * rOut + (i < customDistances.length - 1 ? rOut : 0);
+  }, 0);
+  const totalMin = mainSec / 60 + tm2.warmup + tm2.cooldown;
+
+  // === 組分け（自動＋手動移動 groupManual 対応） ===
+  const groupTime = (a) => { const x = parseTime(a[`pb${groupBaseDist}`]); if (x > 0) return x; const e = timeAtDist(a.pb100, a.pb200, a.pb400, Number(groupBaseDist)); return e || NaN; };
+  const sortedAthletes = [...activeAthletes].sort((a, b) => {
+    const pa = groupTime(a), pb = groupTime(b);
+    if (isNaN(pa) && isNaN(pb)) return 0;
+    if (isNaN(pa)) return 1;
+    if (isNaN(pb)) return -1;
+    return pa - pb;
+  });
+  const baseGroupCount = Math.max(1, Math.ceil(sortedAthletes.length / groupSize));
+  const maxManualIdx = Object.values(groupManual).reduce((m, v) => Math.max(m, Number(v) || 0), 0);
+  const groupCount = Math.max(baseGroupCount, sortedAthletes.length ? maxManualIdx + 1 : 0);
+  const groups = Array.from({ length: groupCount }, () => []);
+  sortedAthletes.forEach((a, idx) => {
+    const autoIdx = Math.floor(idx / groupSize);
+    const targetIdx = (groupManual[a.id] !== undefined && groupManual[a.id] >= 0 && groupManual[a.id] < groupCount) ? groupManual[a.id] : autoIdx;
+    groups[targetIdx].push(a);
+  });
+  const nonEmptyGroups = groups.map((g, idx) => ({ idx, name: `${String.fromCharCode(65 + idx)}組`, members: g })).filter(g => g.members.length > 0);
+  const hasManualGroup = Object.keys(groupManual).length > 0;
+
+  const moveAthleteGroup = (athleteId, newIdx) => {
+    setGroupManual(prev => ({ ...prev, [athleteId]: Math.max(0, newIdx) }));
+    showToast(`${String.fromCharCode(65 + Math.max(0, newIdx))}組へ移動しました`);
+  };
+
+  // === 実測タイム記録操作 ===
+  const dayRecords = practiceTimes[practiceDate] || {};
+  const recKey = (aid, did, repIdx) => `${aid}_${did}_${repIdx}`;
+  const getRecVal = (aid, did, repIdx) => dayRecords[recKey(aid, did, repIdx)] || '';
+  const setRecVal = (aid, did, repIdx, val) => {
+    setPracticeTimes(prev => ({
+      ...prev,
+      [practiceDate]: {
+        ...(prev[practiceDate] || {}),
+        [recKey(aid, did, repIdx)]: val,
+      },
+    }));
+  };
+  const countRecordedFor = (aid, dist) => {
+    let c = 0;
+    for (let k = 0; k < (dist.reps || 1); k++) {
+      if (getRecVal(aid, dist.id, k).trim()) c++;
+    }
+    return c;
+  };
+  const totalRecordedToday = Object.values(dayRecords).filter(v => String(v || '').trim() !== '').length;
+
+  const saveTodayHistory = () => {
+    const entry = {
+      id: Date.now(),
+      date: practiceDate,
+      totalVolume,
+      intensity,
+      season,
+      cond: `${timingMode === 'manual' ? '手動' : '電動'}・${START_LABEL[startMode]}・${surface === 'dirt' ? '土' : 'タータン'}・${shoe === 'running' ? 'アップ' : 'スパイク'}${climate === 'cold' ? '・冬季' : ''}`,
+      sets: customDistances.map(d => ({ value: Number(d.value) || 0, reps: Math.max(1, Number(d.reps) || 1), perBlock: perBlockOf(d), restIn: d.restIn || '', intensity: setI(d), zone: setZoneName(d), rest: restOf(d) })),
+      recordedCount: totalRecordedToday,
+      records: { ...dayRecords },
+    };
+    setPracticeHistory(prev => [entry, ...prev.filter(x => x.date !== practiceDate)].slice(0, 60));
+    // 週の負荷ログにも連動保存
+    setWeeklyLog(w => ({
+      ...w,
+      [practiceDate]: {
+        rest: false,
+        sets: customDistances.map(d => ({ value: d.value, reps: d.reps || 1, intensity: setI(d), purpose: d.purpose || '' })),
+      },
+    }));
+    showToast(`${practiceDate} の練習・計測を履歴に保存しました`);
+  };
+
+  // === セット・選手ハンドラ ===
+  const addSet = (val = 100, reps = 2) => {
+    const nextId = customDistances.length ? Math.max(...customDistances.map(d => d.id)) + 1 : 1;
+    setCustomDistances([...customDistances, { id: nextId, value: val, reps }]);
+    showToast(`+${val}m × ${reps}本 追加`);
+  };
+  const updateSet = (id, patch) => setCustomDistances(customDistances.map(d => d.id === id ? { ...d, ...patch } : d));
+  const stepSet = (id, field, delta, minV, maxV) => {
+    setCustomDistances(customDistances.map(d => {
+      if (d.id !== id) return d;
+      const cur = field === 'intensity' ? setI(d) : (Number(d[field]) || minV);
+      const nextVal = Math.min(maxV, Math.max(minV, cur + delta));
+      const next = { ...d, [field]: nextVal };
+      if (field === 'reps' && (Number(next.perBlock) || 1) > nextVal) next.perBlock = nextVal;
+      return next;
+    }));
+  };
+  const removeSet = (id) => setCustomDistances(customDistances.filter(d => d.id !== id));
+  const setSetPurpose = (id, key) => updateSet(id, key ? { purpose: key, intensity: PURPOSE_STD[key] } : { purpose: '', intensity: '' });
+
+  const updateAthlete = (id, patch) => setAthletes(athletes.map(a => a.id === id ? { ...a, ...patch } : a));
+  const addAthlete = () => {
+    const nextId = athletes.length ? Math.max(...athletes.map(a => a.id)) + 1 : 1;
+    setAthletes([{ id: nextId, name: '', pb100: '', pb200: '', pb400: '', isPresent: true, level: 3, event: '100' }, ...athletes]);
+    setEditingAthleteId(nextId);
+  };
+  const removeAthlete = (id) => { if (window.confirm('この選手を削除しますか？')) { setAthletes(athletes.filter(a => a.id !== id)); if (editingAthleteId === id) setEditingAthleteId(null); } };
+
+  const placeKey = (surface === 'tartan' && shoe === 'spike') ? 'track' : (surface === 'dirt' && shoe === 'running') ? 'dirt' : 'custom';
+  const applyPlace = (k) => {
+    if (k === 'track') { setSurface('tartan'); setShoe('spike'); }
+    else if (k === 'dirt') { setSurface('dirt'); setShoe('running'); }
+  };
+
+  // === LINE共有テキスト生成 ===
+  const buildLineText = (mode) => {
+    const dt = parseYmd(practiceDate);
+    const dStr = dt.toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short' });
+    const cond = [timingMode === 'manual' ? '手動計時' : '電動計時', START_LABEL[startMode], surface === 'dirt' ? '土・芝' : 'タータン', shoe === 'running' ? 'アップ' : 'スパイク', climate === 'cold' ? '冬季' : ''].filter(Boolean).join(' / ');
+    const lines = [
+      `【${dStr} ${mode === 'results' ? '練習結果レポート' : '練習メニュー＆目標タイム'}】`,
+      `条件: ${cond}${formFactor < 1 ? ` / 調子${Math.round(formFactor * 100)}%` : ''}`,
+      `総距離: ${totalVolume}m（目安 約${Math.round(totalMin)}分）`,
+      '',
+      '■ セット',
+      ...customDistances.map((d, i) => { const pbk = perBlockOf(d); const reps = Math.max(1, Number(d.reps) || 1); const blkTxt = pbk > 1 ? `（${pbk}本ずつ・本間r=${restInOf(d)} / Set間R=${restOf(d)}）` : ` r=${restOf(d)}`; return `${i + 1}. ${d.value}m×${reps}本［${setZoneName(d)} ${setI(d)}%］${blkTxt}`; }),
+      '',
+    ];
+
+    if (mode === 'results') {
+      lines.push('■ 本日の計測結果');
+      let any = false;
+      activeAthletes.forEach(a => {
+        const parts = [];
+        customDistances.forEach(d => {
+          const tgt = calculateCustomTarget(a.pb100, a.pb200, a.pb400, setI(d), d.value, surface, shoe, climate, timingMode, zoneOfSet(d), d.startMode);
+          const recs = [];
+          for (let k = 0; k < (d.reps || 1); k++) {
+            const v = getRecVal(a.id, d.id, k).trim();
+            if (v) recs.push(v);
+          }
+          if (recs.length) parts.push(`${d.value}m(目標${tgt}): ${recs.join(' / ')}`);
+        });
+        if (parts.length) { any = true; lines.push(`・${a.name}\n  ${parts.join('\n  ')}`); }
+      });
+      if (!any) lines.push('（まだ実測タイムが入力されていません）');
+    } else if (mode === 'groups') {
+      lines.push(`■ 組分け＆目標タイム（${groupBaseDist}m基準）`);
+      nonEmptyGroups.forEach(g => {
+        lines.push(`【${g.name}】`);
+        g.members.forEach(a => {
+          const ts = customDistances.map(d => `${d.value}m:${calculateCustomTarget(a.pb100, a.pb200, a.pb400, setI(d), d.value, surface, shoe, climate, timingMode, zoneOfSet(d), d.startMode)}`).join(' / ');
+          lines.push(`・${a.name} → ${ts}`);
+        });
+      });
+    } else {
+      lines.push('■ 個人別 目標タイム');
+      activeAthletes.forEach(a => {
+        const ts = customDistances.map(d => `${d.value}m:${calculateCustomTarget(a.pb100, a.pb200, a.pb400, setI(d), d.value, surface, shoe, climate, timingMode, zoneOfSet(d), d.startMode)}`).join(' / ');
+        lines.push(`・${a.name} → ${ts}`);
+      });
+    }
+    return lines.join('\n');
+  };
+
+  const copyText = (txt) => {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(() => showToast('コピーしました！LINEに貼り付けできます')).catch(() => {
+        const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+        showToast('コピーしました！');
+      });
+    } else {
+      const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+      showToast('コピーしました！');
+    }
+  };
+
+  // === PC版と100%互換のバックアップ保存・復元 ===
+  const handleExport = () => {
+    try { localStorage.setItem('sprint_last_backup', String(Date.now())); } catch (e) {}
+    const payload = {
+      version: 16,
+      athletes, intensity, customDistances, surface, shoe, climate, timingMode,
+      savedMenus, groupSize, groupBaseDist, showSplits, season, startMode, formFactor,
+      limits, weeklyLog, purposeNotes,
+      practiceHistory, practiceTimes, groupManual,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `sprint_backup_${ymd(new Date()).replace(/-/g, '')}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast('バックアップを保存しました（PC版と互換）');
+  };
+
+  const handleImport = (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const data = JSON.parse(ev.target.result);
+        if (Array.isArray(data.athletes)) setAthletes(data.athletes.map(a => ({ ...a, isPresent: a.isPresent !== false, level: a.level || 3, event: a.event || '100' })));
+        if (data.intensity) setIntensity(Number(data.intensity));
+        if (Array.isArray(data.customDistances)) setCustomDistances(data.customDistances.map(d => ({ ...d, reps: d.reps || 1 })));
+        if (data.surface) setSurface(data.surface);
+        if (data.shoe) setShoe(data.shoe);
+        if (data.climate) setClimate(data.climate);
+        if (data.timingMode) setTimingMode(data.timingMode);
+        if (data.season) setSeason(data.season);
+        if (data.startMode) setStartMode(data.startMode);
+        if (data.formFactor) setFormFactor(Number(data.formFactor) || 1);
+        if (Array.isArray(data.savedMenus)) setSavedMenus(data.savedMenus);
+        if (data.groupSize) setGroupSize(Number(data.groupSize));
+        if (data.groupBaseDist) setGroupBaseDist(data.groupBaseDist);
+        if (data.showSplits !== undefined) setShowSplits(!!data.showSplits);
+        if (data.weeklyLog && typeof data.weeklyLog === 'object') setWeeklyLog(data.weeklyLog);
+        if (data.purposeNotes && typeof data.purposeNotes === 'object') setPurposeNotes(data.purposeNotes);
+        if (Array.isArray(data.practiceHistory)) setPracticeHistory(data.practiceHistory);
+        if (data.practiceTimes && typeof data.practiceTimes === 'object') setPracticeTimes(data.practiceTimes);
+        if (data.groupManual && typeof data.groupManual === 'object') setGroupManual(data.groupManual);
+        if (data.limits) setLimits({
+          ...DEFAULT_LIMITS, ...data.limits,
+          capLv4: (data.limits.ver >= 10 && data.limits.capLv4) ? { ...DEFAULT_LIMITS.capLv4, ...data.limits.capLv4 } : DEFAULT_LIMITS.capLv4,
+          capWinter: (data.limits.ver >= 10 && data.limits.capWinter) ? { ...DEFAULT_LIMITS.capWinter, ...data.limits.capWinter } : DEFAULT_LIMITS.capWinter,
+          repDist: data.limits.ver >= 10 ? { ...DEFAULT_LIMITS.repDist, ...(data.limits.repDist || {}) } : DEFAULT_LIMITS.repDist,
+          season: data.limits.ver >= 10 ? { ...DEFAULT_LIMITS.season, ...(data.limits.season || {}) } : DEFAULT_LIMITS.season,
+          ver: DEFAULT_LIMITS.ver,
+        });
+        showToast('バックアップを復元しました！');
+      } catch (err) { alert('JSONの読み込みに失敗しました'); }
+    };
+    reader.readAsText(file);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleCsvImport = (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        let text;
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(reader.result); } catch (err) { text = new TextDecoder('shift_jis').decode(reader.result); }
+        text = text.replace(/^\ufeff/, '');
+        const rows = text.split(/\r?\n/).filter(l => l.trim()).map(l => l.split(/[,\t]/).map(x => x.replace(/^"|"$/g, '').trim()));
+        if (rows.length && /名前|name/i.test(rows[0][0])) rows.shift();
+        const lvOf = (v) => { const n = Number(v); if (n >= 1 && n <= 5) return Math.round(n); const f = LEVELS.find(l => l.label === v); return f ? f.v : 3; };
+        const evOf = (v) => { const f = EVENTS.find(x => x.key === String(v).replace(/[^0-9]/g, '') || x.label === v); return f ? f.key : '100'; };
+        const base = athletes.length ? Math.max(...athletes.map(a => a.id)) : 0;
+        const added = rows.filter(r => r[0]).map((r, k) => ({ id: base + k + 1, name: r[0], pb100: r[1] || '', pb200: r[2] || '', pb400: r[3] || '', isPresent: true, level: lvOf(r[4]), event: evOf(r[5] || '100') }));
+        if (!added.length) { alert('読み込める選手がありません'); return; }
+        if (window.confirm(`${added.length}名を現在の名簿に追加しますか？\n[OK] 追加　[キャンセル] 置き換え`)) { setAthletes([...athletes, ...added]); showToast(`${added.length}名を追加しました`); }
+        else { setAthletes(added.map((a, k) => ({ ...a, id: k + 1 }))); showToast(`${added.length}名に置き換えました`); }
+      } catch (err) { alert('CSV読み込み失敗'); }
+    };
+    reader.readAsArrayBuffer(file);
+    if (csvInputRef.current) csvInputRef.current.value = '';
+  };
+
+  const handleSaveMenu = () => {
+    const name = window.prompt('マイメニュー名を入力：');
+    if (name && name.trim()) {
+      setSavedMenus([{ id: Date.now(), name: name.trim(), intensity, customDistances: [...customDistances], surface, shoe, climate, timingMode, season, startMode, formFactor }, ...savedMenus]);
+      showToast(`「${name.trim()}」を保存`);
+    }
+  };
+  const handleLoadMenu = (m) => {
+    setIntensity(m.intensity); setCustomDistances(m.customDistances); setSurface(m.surface); setShoe(m.shoe); setClimate(m.climate); setTimingMode(m.timingMode || 'manual');
+    if (m.season) setSeason(m.season); if (m.startMode) setStartMode(m.startMode); if (m.formFactor) setFormFactor(m.formFactor);
+    showToast(`「${m.name}」を読込`);
+    setTab('menu');
+  };
+
+  // === フィルタ済み選手（タイムタブ用） ===
+  const filteredTimeAthletes = activeAthletes.filter(a => {
+    if (searchText.trim() && !a.name.toLowerCase().includes(searchText.trim().toLowerCase())) return false;
+    if (timeFilter === 'flagged') return statusOf(a.level || 3, a.event).status !== 'safe';
+    if (['100', '200', '400'].includes(timeFilter)) return (a.event || '100') === timeFilter;
+    return true;
+  });
+
+  const curZone = zoneOf(intensity);
+  const curZStyle = ZONE_STYLE[curZone.key] || ZONE_STYLE.int;
+
+  // 差分バッジ計算
+  const diffBadge = (recStr, tgtStr) => {
+    const r = parseTime(recStr), t = parseTime(tgtStr);
+    if (!(r > 0) || !(t > 0)) return null;
+    const d = r - t;
+    const sign = d > 0 ? '+' : '';
+    const cls = d <= 0.15 ? 'bg-emerald-100 text-emerald-800' : d <= 0.45 ? 'bg-amber-100 text-amber-900' : 'bg-rose-100 text-rose-800';
+    return <span className={`text-[11px] font-mono font-bold px-1.5 py-0.5 rounded ${cls}`}>{sign}{d.toFixed(2)}</span>;
+  };
+
+  return (
+    <div className="min-h-screen max-w-lg mx-auto bg-slate-100 flex flex-col relative shadow-xl">
+
+      {/* === 上部コンパクトヘッダー === */}
+      <header className="sticky top-0 z-30 bg-slate-900 text-white px-3.5 py-2.5 shadow-md">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-indigo-500 flex items-center justify-center shrink-0">
+              <Icon name="stopwatch" size={16} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-sm font-extrabold truncate">短距離 目標タイム</h1>
+                <span className="text-[10px] font-bold bg-indigo-500/40 text-indigo-100 px-1.5 py-0.5 rounded-full">スマホ版 v7</span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px] text-slate-300">
+                <input type="date" value={practiceDate} onChange={(e) => setPracticeDate(e.target.value)} className="bg-transparent text-slate-200 font-bold p-0 border-0 text-[11px] w-24" style={{ fontSize: '12px' }} />
+                <span>計<strong className="text-white font-mono ml-0.5">{totalVolume}m</strong></span>
+                <span>約{Math.round(totalMin)}分</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button onClick={() => setTab('menu')} className={`px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 ${vsMeta.chip}`}>
+              <Icon name={vsMeta.icon} size={11} />
+              <span className="font-mono">{loadRatio}%</span>
+            </button>
+            <button onClick={() => setShowLineSheet(true)} className="w-8 h-8 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white flex items-center justify-center" title="LINE共有">
+              <Icon name="share-nodes" size={14} />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* === メインコンテンツ（下部ナビ＋タイマー分の余白確保） === */}
+      <main className={`flex-1 px-3 pt-3 space-y-3 ${timerTotal > 0 ? 'pb-36' : 'pb-24'}`}>
+
+        {/* ============================================================ */}
+        {/* タブ1：メニュー＆環境設定                                     */}
+        {/* ============================================================ */}
+        {tab === 'menu' && (
+          <div className="space-y-3">
+
+            {/* ワンタップ環境バー */}
+            <section className="bg-white rounded-2xl p-3 shadow-sm border border-slate-200 space-y-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+                  <button onClick={() => applyPlace('track')} className={`py-2 rounded-lg text-xs font-extrabold transition ${placeKey === 'track' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600'}`}>タータン</button>
+                  <button onClick={() => applyPlace('dirt')} className={`py-2 rounded-lg text-xs font-extrabold transition ${placeKey === 'dirt' ? 'bg-amber-600 text-white shadow-sm' : 'text-slate-600'}`}>土・ラン靴</button>
+                </div>
+                <div className="grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+                  <button onClick={() => setTimingMode('manual')} className={`py-2 rounded-lg text-xs font-extrabold transition ${timingMode === 'manual' ? 'bg-purple-600 text-white shadow-sm' : 'text-slate-600'}`}>手動(-0.24)</button>
+                  <button onClick={() => setTimingMode('auto')} className={`py-2 rounded-lg text-xs font-extrabold transition ${timingMode === 'auto' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600'}`}>電動</button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <select value={season} onChange={(e) => setSeason(e.target.value)} className="flex-1 h-10 rounded-xl border border-slate-300 bg-white px-2.5 font-bold text-slate-800" style={{ fontSize: '14px' }}>
+                  {SEASONS.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
+                </select>
+                <button onClick={() => setClimate(climate === 'cold' ? 'optimal' : 'cold')}
+                  className={`h-10 px-3 rounded-xl border font-bold text-xs flex items-center gap-1 shrink-0 ${climate === 'cold' ? 'bg-cyan-50 border-cyan-400 text-cyan-900' : 'bg-white border-slate-300 text-slate-600'}`}>
+                  <Icon name={climate === 'cold' ? 'snowflake' : 'sun'} size={13} className={climate === 'cold' ? 'text-cyan-600' : 'text-orange-400'} />
+                  <span>{climate === 'cold' ? '冬季' : '標準'}</span>
+                </button>
+                <button onClick={() => setShowMoreEnv(!showMoreEnv)} className={`h-10 px-2.5 rounded-xl border text-xs font-bold shrink-0 ${showMoreEnv || startMode !== 'blocks' || formFactor < 1 ? 'bg-indigo-50 border-indigo-300 text-indigo-800' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
+                  詳細 {showMoreEnv ? '▴' : '▾'}
+                </button>
+              </div>
+
+              {showMoreEnv && (
+                <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                  <div>
+                    <div className="text-[11px] font-bold text-slate-500 mb-1">標準スタート</div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[['blocks', 'ブロック'], ['stand', 'スタンディング'], ['fly', 'フライング']].map(([k, l]) => (
+                        <button key={k} onClick={() => setStartMode(k)} className={`py-2 rounded-xl border text-xs font-bold ${startMode === k ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-200 text-slate-600'}`}>{l}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <div className="text-[11px] font-bold text-slate-500 mb-1">調子（PB補正）</div>
+                      <select value={formFactor} onChange={(e) => setFormFactor(Number(e.target.value))} className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2 font-bold text-slate-800" style={{ fontSize: '13px' }}>
+                        <option value={1}>ベスト (100%)</option>
+                        <option value={0.98}>やや落ち (98%)</option>
+                        <option value={0.96}>落ち (96%)</option>
+                        <option value={0.94}>大幅落ち (94%)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-bold text-slate-500 mb-1">路面 / 靴 個別</div>
+                      <div className="flex gap-1">
+                        <button onClick={() => setSurface(surface === 'tartan' ? 'dirt' : 'tartan')} className="flex-1 h-9 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold">{surface === 'tartan' ? 'タータン' : '土・芝'}</button>
+                        <button onClick={() => setShoe(shoe === 'spike' ? 'running' : 'spike')} className="flex-1 h-9 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold">{shoe === 'spike' ? 'スパイク' : 'アップ'}</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* 強度スライダー＆プリセット */}
+            <section className="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-[11px] font-bold text-slate-400">ベース強度</div>
+                  <span className={`inline-flex items-center gap-1.5 mt-0.5 text-xs font-extrabold px-2.5 py-0.5 rounded-full border ${curZStyle.badge}`}>
+                    <span className={`w-2 h-2 rounded-full ${curZStyle.dot}`}></span>
+                    {curZone.name}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button onClick={() => setIntensity(Math.max(50, intensity - 1))} className="w-9 h-9 rounded-xl bg-slate-100 active:bg-slate-200 font-black text-lg text-slate-700">−</button>
+                  <div className="text-3xl font-black font-mono text-slate-900 min-w-[74px] text-center">{intensity}<span className="text-base text-slate-400">%</span></div>
+                  <button onClick={() => setIntensity(Math.min(100, intensity + 1))} className="w-9 h-9 rounded-xl bg-slate-100 active:bg-slate-200 font-black text-lg text-slate-700">＋</button>
+                </div>
+              </div>
+
+              <input type="range" min="50" max="100" step="1" value={intensity} onChange={(e) => setIntensity(Number(e.target.value))} className="w-full zone-slider" />
+
+              {intensity >= 76 && intensity <= 79 && (
+                <div className="text-xs bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-2.5 font-medium">
+                  ⚠️ <strong>76〜79%</strong>は疲労が溜まりやすいグレーゾーンです。テンポは<strong>65〜75%</strong>、インテンシブは<strong>80%〜</strong>推奨。
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { key: 'rec', l: '回復', v: 55 },
+                  { key: 'ext', l: 'テンポ', v: 70 },
+                  { key: 'int', l: 'インテンシブ', v: 85 },
+                  { key: 'se',  l: 'スピ持久', v: 92 },
+                  { key: 'se2', l: '特殊持久', v: 96 },
+                  { key: 'max', l: '最大速度', v: 99 },
+                ].map(p => {
+                  const active = intensity === p.v;
+                  const zs = ZONE_STYLE[p.key];
+                  return (
+                    <button key={p.key} onClick={() => setIntensity(p.v)}
+                      className={`py-2 px-1 rounded-xl border text-center transition ${active ? zs.active + ' shadow-sm' : 'bg-white border-slate-200 text-slate-700'}`}>
+                      <div className="text-[11px] font-extrabold leading-tight">{p.l}</div>
+                      <div className="font-mono text-xs font-bold opacity-90">{p.v}%</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 安全上限バー */}
+            <section className={`rounded-2xl border p-3 space-y-2 ${vsMeta.box}`}>
+              <div className="flex items-center justify-between text-xs font-extrabold">
+                <span className="flex items-center gap-1.5"><Icon name={vsMeta.icon} size={13} />{vsMeta.label}（上限比 {loadRatio}%）</span>
+                <span className="font-mono">計 {totalVolume}m</span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-white/80 overflow-hidden">
+                <div className={`h-full transition-all ${vsMeta.bar}`} style={{ width: `${Math.min(100, loadRatio)}%` }}></div>
+              </div>
+              {flagged.length > 0 ? (
+                <div className="text-xs leading-relaxed font-medium">
+                  超過：{flagged.slice(0, 4).map(e => `${e.a.name}(${e.reasons.join('・')})`).join('、')}{flagged.length > 4 ? ` 他${flagged.length - 4}名` : ''}
+                </div>
+              ) : (
+                <div className="text-xs font-medium">
+                  {evals.length > 0 ? `✅ 出席選手（${evals.length}名）全員の上限内です` : '名簿タブで選手名とPBを入力すると個別判定されます'}
+                </div>
+              )}
+              <div className="grid grid-cols-5 gap-1 pt-0.5">
+                {LEVELS.map(l => {
+                  const s = statusOf(l.v, '100');
+                  return (
+                    <div key={l.v} className={`text-center rounded-lg py-1 border text-[10px] ${s.status === 'danger' ? 'bg-rose-100 border-rose-300 text-rose-900' : s.status === 'warning' ? 'bg-amber-100 border-amber-300 text-amber-900' : 'bg-white/90 border-emerald-200 text-emerald-900'}`}>
+                      <div className="font-bold">{l.label}</div>
+                      <div className="font-mono font-extrabold">{s.cap}m</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 今日のセット構成 */}
+            <section className="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-extrabold text-slate-900">今日のセット</h2>
+                <div className="flex items-center gap-1.5">
+                  <button onClick={handleSaveMenu} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold">
+                    <Icon name="bookmark" size={11} className="mr-1 text-indigo-500" />保存
+                  </button>
+                  <button onClick={() => addSet(100, 2)} className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold shadow-sm">
+                    ＋ 追加
+                  </button>
+                </div>
+              </div>
+
+              {/* クイック追加横スクロールチップ */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                {QUICK_DISTS.map(v => (
+                  <button key={v} onClick={() => addSet(v, v <= 60 ? 3 : 2)}
+                    className="shrink-0 px-3 py-1.5 rounded-full bg-slate-100 active:bg-indigo-100 text-slate-800 text-xs font-mono font-extrabold border border-slate-200">
+                    +{v}m
+                  </button>
+                ))}
+              </div>
+
+              {/* セットカードリスト */}
+              <div className="space-y-2.5">
+                {customDistances.length === 0 ? (
+                  <div className="text-center py-6 text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                    上のボタンから距離を追加してください
+                  </div>
+                ) : customDistances.map((d, idx) => {
+                  const zKey = zoneOfSet(d);
+                  const zs = ZONE_STYLE[zKey] || ZONE_STYLE.int;
+                  const isOpen = expandedSetId === d.id;
+                  const curI = setI(d);
+                  const rSec = restSecOf(d);
+                  const rInSec = restInSecOf(d);
+                  const repsNum = Math.max(1, Number(d.reps) || 1);
+                  const pbk = perBlockOf(d);
+                  const blockCnt = Math.ceil(repsNum / pbk);
+                  const isBlocked = pbk > 1;
+                  return (
+                    <div key={d.id} className={`rounded-xl border border-l-4 p-3 space-y-2 ${zs.soft} ${zs.borderL}`}>
+                      {/* 1行目：番号・距離（直接入力＋ステッパー）・本数（直接入力＋ステッパー）・削除 */}
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`w-6 h-6 rounded-lg font-mono text-xs font-extrabold flex items-center justify-center shrink-0 ${zs.pill}`}>{idx + 1}</span>
+                          <div className="flex items-center bg-white rounded-lg border border-slate-300 overflow-hidden">
+                            <button onClick={() => stepSet(d.id, 'value', -10, 10, 1000)} className="px-2 py-1 text-slate-600 font-black active:bg-slate-100">−</button>
+                            <input type="number" inputMode="numeric" min="10" max="1000" value={d.value}
+                              onChange={(e) => updateSet(d.id, { value: e.target.value === '' ? '' : Number(e.target.value) })}
+                              onBlur={(e) => { if (!Number(e.target.value) || Number(e.target.value) < 10) updateSet(d.id, { value: 10 }); }}
+                              className="w-14 text-center font-mono font-black text-slate-900 border-0 p-0 py-0.5 focus:outline-none focus:bg-indigo-50"
+                              aria-label="距離(m)" />
+                            <span className="text-[11px] font-bold text-slate-400 pr-1">m</span>
+                            <button onClick={() => stepSet(d.id, 'value', 10, 10, 1000)} className="px-2 py-1 text-slate-600 font-black border-l border-slate-200 active:bg-slate-100">＋</button>
+                          </div>
+                          <div className="flex items-center bg-white rounded-lg border border-slate-300 overflow-hidden">
+                            <button onClick={() => stepSet(d.id, 'reps', -1, 1, 50)} className="px-2 py-1 text-slate-600 font-black active:bg-slate-100">−</button>
+                            <input type="number" inputMode="numeric" min="1" max="50" value={d.reps}
+                              onChange={(e) => {
+                                const v = e.target.value === '' ? '' : Number(e.target.value);
+                                const patch = { reps: v };
+                                if (typeof v === 'number' && v >= 1 && (Number(d.perBlock) || 1) > v) patch.perBlock = v;
+                                updateSet(d.id, patch);
+                              }}
+                              onBlur={(e) => { if (!Number(e.target.value) || Number(e.target.value) < 1) updateSet(d.id, { reps: 1, perBlock: 1 }); }}
+                              className="w-10 text-center font-mono font-black text-slate-900 border-0 p-0 py-0.5 focus:outline-none focus:bg-indigo-50"
+                              aria-label="総本数" />
+                            <span className="text-[11px] font-bold text-slate-400 pr-1">本</span>
+                            <button onClick={() => stepSet(d.id, 'reps', 1, 1, 50)} className="px-2 py-1 text-slate-600 font-black border-l border-slate-200 active:bg-slate-100">＋</button>
+                          </div>
+                        </div>
+                        <button onClick={() => removeSet(d.id)} className="w-8 h-8 rounded-lg bg-white border border-slate-200 text-slate-400 active:text-rose-600 flex items-center justify-center shrink-0">
+                          <Icon name="trash-can" size={13} />
+                        </button>
+                      </div>
+
+                      {/* 2行目：目的バッジ・ブロック表示・レストタイマー起動（本数間r / セット間R） */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${zs.badge}`}>{setZoneName(d)} {curI}%</span>
+                          {isBlocked && (
+                            <span className="text-[10px] font-extrabold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded border border-amber-300">
+                              {repsNum % pbk === 0 ? `${pbk}本×${blockCnt}set` : `${pbk}本ずつ`}
+                            </span>
+                          )}
+                          {d.startMode && <span className="text-[10px] font-bold bg-white px-1.5 py-0.5 rounded border border-slate-200 text-slate-600">{START_LABEL[d.startMode]}</span>}
+                          {isBlocked ? (
+                            <>
+                              <button onClick={() => startTimer(rInSec, `${d.value}m 本数間(r)`)}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold bg-sky-600 text-white px-2 py-1 rounded-lg active:bg-sky-700 shadow-sm">
+                                <Icon name="play" size={9} />
+                                <span>本間 r={restInOf(d)}</span>
+                              </button>
+                              <button onClick={() => startTimer(rSec, `${d.value}m セット間(R)`)}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold bg-indigo-600 text-white px-2 py-1 rounded-lg active:bg-indigo-700 shadow-sm">
+                                <Icon name="play" size={9} />
+                                <span>Set間 R={restOf(d)}</span>
+                              </button>
+                            </>
+                          ) : (
+                            <button onClick={() => startTimer(rSec, `${d.value}m レスト`)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold bg-indigo-600 text-white px-2.5 py-1 rounded-lg active:bg-indigo-700 shadow-sm">
+                              <Icon name="play" size={9} />
+                              <span>r={restOf(d)}</span>
+                            </button>
+                          )}
+                        </div>
+                        <button onClick={() => setExpandedSetId(isOpen ? null : d.id)} className="text-xs font-bold text-indigo-700 px-2 py-1 shrink-0">
+                          {isOpen ? '閉じる ▴' : '詳細 ▾'}
+                        </button>
+                      </div>
+
+                      {!d.purpose && Number(d.value) > 0 && Number(d.value) <= 60 && curI >= 95 && curI < 98 && (
+                        <div className="text-[11px] text-indigo-700 font-medium">※60m以下・95%以上のため最大スピード判定</div>
+                      )}
+                      {!d.purpose && zKey === 'ext' && curI >= 76 && curI <= 79 && (
+                        <div className="text-[11px] text-amber-800 font-bold">⚠️ 76〜79%はグレーゾーン（テンポは65〜75%推奨）</div>
+                      )}
+
+                      {/* 展開詳細：目的・個別強度・スタート・セット分割（ブロック）・本数間(r)＆セット間(R)レスト */}
+                      {isOpen && (
+                        <div className="pt-2.5 border-t border-slate-200/80 space-y-2.5 text-xs">
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="block">
+                              <span className="text-[11px] font-bold text-slate-600">目的</span>
+                              <select value={d.purpose || ''} onChange={(e) => setSetPurpose(d.id, e.target.value)} className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2 font-bold" style={{ fontSize: '13px' }}>
+                                <option value="">自動（全体{intensity}%）</option>
+                                {LIMIT_ROWS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+                              </select>
+                            </label>
+                            <label className="block">
+                              <span className="text-[11px] font-bold text-slate-600">個別強度(%)</span>
+                              <input type="number" inputMode="numeric" min="50" max="100" placeholder={String(intensity)} value={d.intensity >= 50 ? d.intensity : ''}
+                                onChange={(e) => updateSet(d.id, { intensity: e.target.value === '' ? '' : Number(e.target.value) })}
+                                className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2 text-center font-mono font-bold" />
+                            </label>
+                          </div>
+
+                          {/* ブロック（何本ずつ）＋ 本数間レスト(r) ＋ セット間レスト(R) */}
+                          <div className="rounded-xl bg-white/90 border border-slate-200 p-2.5 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <div className="text-[11px] font-extrabold text-slate-700">セット分割（何本ずつ）</div>
+                                <div className="text-[10px] text-slate-500">
+                                  {isBlocked
+                                    ? (repsNum % pbk === 0 ? `現在：${pbk}本 × ${blockCnt}セット構成` : `現在：${pbk}本ずつ（計${blockCnt}ブロック）`)
+                                    : '2本以上にすると本数間(r)とセット間(R)を分けられます'}
+                                </div>
+                              </div>
+                              <div className="flex items-center bg-slate-50 rounded-lg border border-slate-300 overflow-hidden shrink-0">
+                                <button onClick={() => updateSet(d.id, { perBlock: Math.max(1, pbk - 1) })} className="px-2 py-1 text-slate-600 font-black">−</button>
+                                <input type="number" inputMode="numeric" min="1" max={repsNum} value={pbk}
+                                  onChange={(e) => { const v = Math.max(1, Math.min(Number(e.target.value) || 1, repsNum)); updateSet(d.id, { perBlock: v }); }}
+                                  className="w-10 text-center font-mono font-black text-slate-900 bg-transparent border-0 p-0" />
+                                <span className="text-[10px] font-bold text-slate-400 pr-1">本</span>
+                                <button onClick={() => updateSet(d.id, { perBlock: Math.min(repsNum, pbk + 1) })} className="px-2 py-1 text-slate-600 font-black border-l border-slate-200">＋</button>
+                              </div>
+                            </div>
+
+                            {repsNum >= 4 && !isBlocked && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[10px] font-bold text-slate-400">クイック分割:</span>
+                                {[2, 3].filter(s => repsNum % s === 0 && repsNum / s >= 2).map(s => (
+                                  <button key={s} onClick={() => updateSet(d.id, { perBlock: repsNum / s })}
+                                    className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                                    {repsNum / s}本×{s}set にする
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-2 gap-2 pt-1">
+                              <label className="block">
+                                <span className={`text-[11px] font-bold ${isBlocked ? 'text-sky-800' : 'text-slate-400'}`}>
+                                  本数間レスト (r)
+                                </span>
+                                <input type="text" value={d.restIn || ''}
+                                  onChange={(e) => {
+                                    const patch = { restIn: e.target.value };
+                                    if (e.target.value.trim() && pbk <= 1 && repsNum >= 2) {
+                                      patch.perBlock = repsNum % 2 === 0 && repsNum >= 4 ? repsNum / 2 : repsNum;
+                                    }
+                                    updateSet(d.id, patch);
+                                  }}
+                                  placeholder="例: 3分 / 90秒"
+                                  className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2" style={{ fontSize: '13px' }} />
+                              </label>
+                              <label className="block">
+                                <span className="text-[11px] font-bold text-indigo-800">
+                                  {isBlocked ? 'セット間レスト (R)' : 'レスト指定 (r / R)'}
+                                </span>
+                                <input type="text" value={d.rest || ''}
+                                  onChange={(e) => updateSet(d.id, { rest: e.target.value })}
+                                  placeholder={isBlocked ? '例: 8分 / 10分' : restForDist(zKey, Number(d.value) || 100, limits.restFactor || 1)}
+                                  className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2" style={{ fontSize: '13px' }} />
+                              </label>
+                            </div>
+                          </div>
+
+                          <label className="block">
+                            <span className="text-[11px] font-bold text-slate-600">スタート個別設定</span>
+                            <select value={d.startMode || ''} onChange={(e) => updateSet(d.id, { startMode: e.target.value })} className="mt-0.5 w-full h-9 rounded-lg border border-slate-300 bg-white px-2 font-bold" style={{ fontSize: '13px' }}>
+                              <option value="">標準（{START_LABEL[startMode]}）</option>
+                              <option value="blocks">ブロック</option>
+                              <option value="stand">スタンディング</option>
+                              <option value="fly">フライング</option>
+                            </select>
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button onClick={() => setTab('times')} className="w-full py-3 rounded-xl bg-slate-900 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm active:bg-slate-800">
+                <span>目標タイム一覧・計測へ</span>
+                <Icon name="arrow-right" size={14} />
+              </button>
+            </section>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* タブ2：タイム一覧＆現場実測記録（カード型・横スクロールなし）  */}
+        {/* ============================================================ */}
+        {tab === 'times' && (
+          <div className="space-y-3">
+            {/* 検索＆絞り込み */}
+            <div className="bg-white rounded-2xl p-3 shadow-sm border border-slate-200 space-y-2">
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Icon name="magnifying-glass" size={13} className="text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input type="text" value={searchText} onChange={(e) => setSearchText(e.target.value)} placeholder="選手名で検索..."
+                    className="w-full h-10 pl-8 pr-3 rounded-xl border border-slate-300 bg-slate-50 font-medium" style={{ fontSize: '14px' }} />
+                </div>
+                <button onClick={() => setShowSplits(!showSplits)}
+                  className={`h-10 px-3 rounded-xl border text-xs font-extrabold shrink-0 ${showSplits ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-600 border-slate-300'}`}>
+                  ラップ{showSplits ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {[
+                  ['present', `出席 (${activeAthletes.length})`],
+                  ['flagged', `超過 (${flagged.length})`],
+                  ['100', '100m系'],
+                  ['200', '200m系'],
+                  ['400', '400m系'],
+                ].map(([k, l]) => (
+                  <button key={k} onClick={() => setTimeFilter(k)}
+                    className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-extrabold border ${timeFilter === k ? (k === 'flagged' ? 'bg-amber-500 text-white border-amber-500' : 'bg-indigo-600 text-white border-indigo-600') : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+                    {l}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 計測保存バー */}
+            <div className="flex items-center justify-between bg-indigo-50 border border-indigo-200 rounded-xl px-3 py-2 text-xs">
+              <span className="font-bold text-indigo-900">💡 タイムをタップして実測を記録（本日 {totalRecordedToday}本）</span>
+              <button onClick={saveTodayHistory} className="shrink-0 px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold shadow-sm">履歴保存</button>
+            </div>
+
+            {/* 選手カード一覧 */}
+            {filteredTimeAthletes.length === 0 ? (
+              <div className="bg-white rounded-2xl p-8 text-center border border-slate-200 space-y-3">
+                <Icon name="user-group" size={32} className="text-slate-300" />
+                <p className="text-sm font-bold text-slate-500">表示できる選手がいません</p>
+                <button onClick={() => setTab('roster')} className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">名簿タブで選手・PBを登録</button>
+              </div>
+            ) : filteredTimeAthletes.map(a => {
+              const st = statusOf(a.level || 3, a.event);
+              return (
+                <div key={a.id} className="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-extrabold text-base text-slate-900 truncate">{a.name}</span>
+                      <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded shrink-0">Lv{a.level}・{a.event}m</span>
+                    </div>
+                    {st.status !== 'safe' && (
+                      <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0 ${st.status === 'danger' ? 'bg-rose-600 text-white' : 'bg-amber-500 text-white'}`}>
+                        {st.reasons[0] || '上限超過'}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* セット別目標タイムボタン（タップで実測入力シート起動） */}
+                  <div className="grid grid-cols-2 gap-2">
+                    {customDistances.map(d => {
+                      const zKey = zoneOfSet(d);
+                      const zs = ZONE_STYLE[zKey] || ZONE_STYLE.se;
+                      const tgt = calculateCustomTarget(a.pb100, a.pb200, a.pb400, setI(d), d.value, surface, shoe, climate, timingMode, zKey, d.startMode);
+                      const splits = showSplits && tgt !== '-' ? getSplits(tgt, d.value) : [];
+                      const recCnt = countRecordedFor(a.id, d);
+                      return (
+                        <button key={d.id} onClick={() => setRecordTarget({ athlete: a, dist: d, target: tgt })}
+                          className={`text-left rounded-xl border p-2.5 active:scale-95 transition ${zs.soft}`}>
+                          <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                            <span>{d.value}m × {d.reps}</span>
+                            {recCnt > 0 ? (
+                              <span className="bg-indigo-600 text-white text-[10px] px-1.5 rounded-full">{recCnt}/{d.reps}済</span>
+                            ) : (
+                              <span className="text-[10px] text-slate-400">記録</span>
+                            )}
+                          </div>
+                          <div className="font-mono font-black text-2xl text-slate-900 tracking-tight mt-0.5">{tgt}</div>
+                          {splits.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-x-2 text-[10px] font-mono text-slate-600">
+                              {splits.map((s, k) => <span key={k}>{s}</span>)}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* タブ3：組分け＆レストタイマー（グラウンド実戦画面）           */}
+        {/* ============================================================ */}
+        {tab === 'groups' && (
+          <div className="space-y-3">
+            {/* レストタイマーカード */}
+            <section className="bg-slate-900 text-white rounded-2xl p-4 shadow-md space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-[11px] font-bold text-indigo-300">グラウンド・レストタイマー</div>
+                  <div className="text-xs text-slate-300">{timerLabel || '下のボタンから開始'}</div>
+                </div>
+                <div className={`font-mono font-black text-4xl tracking-tight ${timerRunning && timerLeft <= 10 ? 'text-rose-400' : 'text-white'}`}>
+                  {fmtClock(timerLeft)}
+                </div>
+              </div>
+
+              {timerTotal > 0 && (
+                <div className="w-full h-2 rounded-full bg-slate-700 overflow-hidden">
+                  <div className="h-full bg-indigo-400 transition-all" style={{ width: `${Math.min(100, (timerLeft / timerTotal) * 100)}%` }}></div>
+                </div>
+              )}
+
+              {/* クイックタイマーボタン（今日のセットのレスト＋定番時間） */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {customDistances.map(d => perBlockOf(d) > 1 ? (
+                  <React.Fragment key={d.id}>
+                    <button onClick={() => startTimer(restInSecOf(d), `${d.value}m 本数間(r)`)}
+                      className="shrink-0 px-3 py-2 rounded-xl bg-sky-600 active:bg-sky-500 text-xs font-extrabold">
+                      ▶ {d.value}m 本間({fmtClock(restInSecOf(d))})
+                    </button>
+                    <button onClick={() => startTimer(restSecOf(d), `${d.value}m セット間(R)`)}
+                      className="shrink-0 px-3 py-2 rounded-xl bg-indigo-600 active:bg-indigo-500 text-xs font-extrabold">
+                      ▶ {d.value}m Set間({fmtClock(restSecOf(d))})
+                    </button>
+                  </React.Fragment>
+                ) : (
+                  <button key={d.id} onClick={() => startTimer(restSecOf(d), `${d.value}m レスト`)}
+                    className="shrink-0 px-3 py-2 rounded-xl bg-indigo-600 active:bg-indigo-500 text-xs font-extrabold">
+                    ▶ {d.value}m ({fmtClock(restSecOf(d))})
+                  </button>
+                ))}
+                {[60, 180, 300, 480, 600].map(sec => (
+                  <button key={sec} onClick={() => startTimer(sec, `${fmtSec(sec)}タイマー`)}
+                    className="shrink-0 px-2.5 py-2 rounded-xl bg-slate-800 border border-slate-700 active:bg-slate-700 text-xs font-bold text-slate-200">
+                    {fmtSec(sec)}
+                  </button>
+                ))}
+              </div>
+
+              {timerTotal > 0 && (
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  <button onClick={toggleTimer} className="py-2 rounded-xl bg-white text-slate-900 font-extrabold text-xs">
+                    {timerRunning ? '⏸ 一時停止' : '▶ 再開'}
+                  </button>
+                  <button onClick={() => addTimerSec(30)} className="py-2 rounded-xl bg-slate-700 text-white font-bold text-xs">＋30秒</button>
+                  <button onClick={clearTimer} className="py-2 rounded-xl bg-rose-600/80 text-white font-bold text-xs">リセット</button>
+                </div>
+              )}
+            </section>
+
+            {/* 組分け設定バー */}
+            <section className="bg-white rounded-2xl p-3 shadow-sm border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <select value={groupBaseDist} onChange={(e) => setGroupBaseDist(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-bold" style={{ fontSize: '13px' }}>
+                    <option value="100">100m基準</option>
+                    <option value="200">200m基準</option>
+                    <option value="400">400m基準</option>
+                  </select>
+                  <select value={groupSize} onChange={(e) => setGroupSize(Number(e.target.value))} className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-bold" style={{ fontSize: '13px' }}>
+                    {[2, 3, 4, 5, 6].map(n => <option key={n} value={n}>{n}人組</option>)}
+                  </select>
+                </div>
+                {hasManualGroup && (
+                  <button onClick={() => { setGroupManual({}); showToast('自動組分けに戻しました'); }} className="text-xs font-bold text-rose-600 px-2 py-1 bg-rose-50 rounded-lg border border-rose-200">
+                    手動リセット
+                  </button>
+                )}
+              </div>
+
+              {/* 組切替タブ */}
+              {nonEmptyGroups.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {nonEmptyGroups.map((g, i) => (
+                    <button key={g.idx} onClick={() => setSelectedGroupIdx(i)}
+                      className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-extrabold border transition ${selectedGroupIdx === i ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm' : 'bg-slate-50 text-slate-700 border-slate-200'}`}>
+                      {g.name} ({g.members.length})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* 選択中の組のメンバーカード */}
+            {nonEmptyGroups.length === 0 ? (
+              <div className="bg-white rounded-2xl p-8 text-center border border-slate-200 text-sm text-slate-400">
+                出席選手を名簿タブで登録してください
+              </div>
+            ) : (() => {
+              const curGrp = nonEmptyGroups[Math.min(selectedGroupIdx, nonEmptyGroups.length - 1)];
+              return (
+                <div className="space-y-2.5">
+                  {curGrp.members.map(a => (
+                    <div key={a.id} className="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-extrabold text-base text-slate-900">{a.name}</div>
+                        <div className="flex items-center gap-1">
+                          <span className="text-[10px] font-bold text-slate-400">組移動:</span>
+                          <select value={curGrp.idx} onChange={(e) => moveAthleteGroup(a.id, Number(e.target.value))}
+                            className="h-8 rounded-lg border border-slate-300 bg-slate-50 px-1.5 font-bold text-slate-700" style={{ fontSize: '12px' }}>
+                            {Array.from({ length: Math.max(groupCount + 1, 2) }, (_, k) => (
+                              <option key={k} value={k}>{String.fromCharCode(65 + k)}組</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {customDistances.map(d => {
+                          const zKey = zoneOfSet(d);
+                          const zs = ZONE_STYLE[zKey] || ZONE_STYLE.se;
+                          const tgt = calculateCustomTarget(a.pb100, a.pb200, a.pb400, setI(d), d.value, surface, shoe, climate, timingMode, zKey, d.startMode);
+                          const recCnt = countRecordedFor(a.id, d);
+                          return (
+                            <button key={d.id} onClick={() => setRecordTarget({ athlete: a, dist: d, target: tgt })}
+                              className={`text-left rounded-xl border p-2 active:scale-95 transition ${zs.soft}`}>
+                              <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                                <span>{d.value}m</span>
+                                {recCnt > 0 && <span className="bg-indigo-600 text-white text-[10px] px-1.5 rounded-full">{recCnt}/{d.reps}</span>}
+                              </div>
+                              <div className="font-mono font-black text-xl text-slate-900">{tgt}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* タブ4：名簿・出欠・PB入力（スマホ縦型最適化）                  */}
+        {/* ============================================================ */}
+        {tab === 'roster' && (
+          <div className="space-y-3">
+            <div className="bg-white rounded-2xl p-3 shadow-sm border border-slate-200 flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-600">
+                登録 {athletes.length}名 ／ <span className="text-emerald-700">出席 {activeAthletes.length}名</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button onClick={() => { setAthletes(athletes.map(a => ({ ...a, isPresent: true }))); showToast('全員出席にしました'); }}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold">全員出席</button>
+                <button onClick={addAthlete} className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold shadow-sm">
+                  ＋ 選手追加
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {athletes.map(a => {
+                const isOpen = editingAthleteId === a.id;
+                const present = a.isPresent !== false;
+                return (
+                  <div key={a.id} className={`bg-white rounded-2xl border shadow-sm transition ${present ? 'border-slate-200' : 'border-slate-200 opacity-60 bg-slate-50'}`}>
+                    <div className="p-3 flex items-center justify-between gap-2">
+                      <button onClick={() => updateAthlete(a.id, { isPresent: !present })}
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition ${present ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-400'}`}>
+                        <Icon name={present ? 'user-check' : 'user-minus'} size={16} />
+                      </button>
+                      <button onClick={() => setEditingAthleteId(isOpen ? null : a.id)} className="flex-1 text-left min-w-0">
+                        <div className="font-extrabold text-sm text-slate-900 truncate">{a.name || '（名前未入力）'}</div>
+                        <div className="text-[11px] font-mono text-slate-500 mt-0.5 truncate">
+                          100:{a.pb100 || '-'} / 200:{a.pb200 || '-'} / 400:{a.pb400 || '-'} ・ Lv{a.level}・{a.event}m
+                        </div>
+                      </button>
+                      <button onClick={() => setEditingAthleteId(isOpen ? null : a.id)} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold shrink-0">
+                        {isOpen ? '完了' : '編集'}
+                      </button>
+                    </div>
+
+                    {isOpen && (
+                      <div className="px-3 pb-3 pt-2 border-t border-slate-100 space-y-2.5">
+                        <label className="block">
+                          <span className="text-[11px] font-bold text-slate-500">名前</span>
+                          <input type="text" value={a.name} onChange={(e) => updateAthlete(a.id, { name: e.target.value })} placeholder="例：山田 太郎"
+                            className="mt-0.5 w-full h-10 rounded-xl border border-slate-300 px-3 font-bold bg-white" />
+                        </label>
+                        <div className="grid grid-cols-3 gap-2">
+                          {[['pb100', '100m PB'], ['pb200', '200m PB'], ['pb400', '400m PB']].map(([f, lbl]) => (
+                            <label key={f} className="block">
+                              <span className="text-[11px] font-bold text-slate-500">{lbl}</span>
+                              <input type="text" inputMode="decimal" value={a[f]} onChange={(e) => updateAthlete(a.id, { [f]: e.target.value })} placeholder="-"
+                                className="mt-0.5 w-full h-10 rounded-xl border border-slate-300 px-2 text-center font-mono font-bold bg-white" />
+                            </label>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="block">
+                            <span className="text-[11px] font-bold text-slate-500">レベル</span>
+                            <select value={a.level || 3} onChange={(e) => updateAthlete(a.id, { level: Number(e.target.value) })} className="mt-0.5 w-full h-10 rounded-xl border border-slate-300 px-2 font-bold bg-white" style={{ fontSize: '14px' }}>
+                              {LEVELS.map(l => <option key={l.v} value={l.v}>Lv{l.v} {l.label}</option>)}
+                            </select>
+                          </label>
+                          <label className="block">
+                            <span className="text-[11px] font-bold text-slate-500">主種目</span>
+                            <select value={a.event || '100'} onChange={(e) => updateAthlete(a.id, { event: e.target.value })} className="mt-0.5 w-full h-10 rounded-xl border border-slate-300 px-2 font-bold bg-white" style={{ fontSize: '14px' }}>
+                              {EVENTS.map(ev => <option key={ev.key} value={ev.key}>{ev.label}</option>)}
+                            </select>
+                          </label>
+                        </div>
+                        <div className="flex justify-end pt-1">
+                          <button onClick={() => removeAthlete(a.id)} className="text-xs font-bold text-rose-600 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200">この選手を削除</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* タブ5：履歴・マイメニュー・PC連携バックアップ                  */}
+        {/* ============================================================ */}
+        {tab === 'more' && (
+          <div className="space-y-3">
+            {/* PC版とのデータ連携 */}
+            <section className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-2.5">
+              <h2 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                <Icon name="arrows-rotate" className="text-indigo-600" />
+                <span>PC版とデータ連携（バックアップ）</span>
+              </h2>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                PC版 v6 と100%同じJSON形式です。PCで名簿・メニュー作成→スマホで現場計測→PCへ戻す運用ができます。
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button onClick={handleExport} className="py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold shadow-sm flex items-center justify-center gap-1.5">
+                  <Icon name="download" size={13} />バックアップ保存
+                </button>
+                <button onClick={() => fileInputRef.current && fileInputRef.current.click()} className="py-2.5 rounded-xl bg-slate-100 text-slate-800 border border-slate-300 text-xs font-extrabold flex items-center justify-center gap-1.5">
+                  <Icon name="upload" size={13} />JSONから復元
+                </button>
+              </div>
+              <button onClick={() => csvInputRef.current && csvInputRef.current.click()} className="w-full py-2 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-bold">
+                <Icon name="file-csv" size={13} className="mr-1.5 text-emerald-600" />名簿CSVを読み込む
+              </button>
+              <input type="file" accept=".json" ref={fileInputRef} onChange={handleImport} className="hidden" />
+              <input type="file" accept=".csv,.txt" ref={csvInputRef} onChange={handleCsvImport} className="hidden" />
+            </section>
+
+            {/* マイメニュー */}
+            <section className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-extrabold text-slate-900"><Icon name="bookmark" className="text-indigo-500 mr-1.5" />マイメニュー</h2>
+                <button onClick={handleSaveMenu} className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-200">＋ 今を保存</button>
+              </div>
+              {savedMenus.length === 0 ? (
+                <div className="text-xs text-slate-400 text-center py-4 border border-dashed border-slate-200 rounded-xl">保存済みメニューはありません</div>
+              ) : savedMenus.map(m => (
+                <div key={m.id} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <button onClick={() => handleLoadMenu(m)} className="text-left flex-1 min-w-0">
+                    <div className="text-xs font-extrabold text-slate-900 truncate">{m.name}</div>
+                    <div className="text-[11px] text-slate-500 truncate">{m.customDistances.map(d => `${d.value}m×${d.reps || 1}`).join(' + ')} / {m.intensity}%</div>
+                  </button>
+                  <button onClick={() => { if (window.confirm(`「${m.name}」を削除？`)) setSavedMenus(savedMenus.filter(x => x.id !== m.id)); }} className="p-2 text-slate-400 active:text-rose-600">
+                    <Icon name="trash-can" size={13} />
+                  </button>
+                </div>
+              ))}
+            </section>
+
+            {/* チーム上限プリセット */}
+            <section className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-2.5">
+              <h2 className="text-sm font-extrabold text-slate-900">チーム上限タイプ（かんたん切替）</h2>
+              <div className="grid grid-cols-3 gap-1.5">
+                {Object.entries(PROFILES).map(([k, p]) => (
+                  <button key={k} onClick={() => {
+                    setLimits(l => ({ ...l, capLv4: scaleCaps(p.capScale), capWinter: scaleCaps(p.capScale, 'capWinter'), factors: [...p.factors], maxReps: [...p.maxReps], weekly: { ...(l.weekly || DEFAULT_LIMITS.weekly), maxHighDays: p.weekly.maxHighDays, cap: p.weekly.cap } }));
+                    showToast(`チーム上限を「${p.label}」に変更`);
+                  }} className="py-2.5 px-1 rounded-xl border border-slate-200 bg-slate-50 active:bg-indigo-50 text-xs font-extrabold text-slate-800">
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between pt-1 text-xs">
+                <span className="font-bold text-slate-600">レスト全体の倍率</span>
+                <select value={limits.restFactor || 1} onChange={(e) => setLimits(l => ({ ...l, restFactor: Number(e.target.value) }))} className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-bold" style={{ fontSize: '13px' }}>
+                  {[0.5, 0.75, 1, 1.25, 1.5, 2].map(v => <option key={v} value={v}>×{v}</option>)}
+                </select>
+              </div>
+            </section>
+
+            {/* 練習・計測の履歴 */}
+            <section className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-extrabold text-slate-900"><Icon name="clock-rotate-left" className="text-indigo-500 mr-1.5" />練習・計測の履歴 ({practiceHistory.length})</h2>
+                <button onClick={saveTodayHistory} className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">今日を保存</button>
+              </div>
+              {practiceHistory.length === 0 ? (
+                <div className="text-xs text-slate-400 text-center py-4 border border-dashed border-slate-200 rounded-xl">「今日を保存」を押すと練習履歴が残ります</div>
+              ) : (
+                <div className="space-y-2 max-h-72 overflow-y-auto">
+                  {practiceHistory.map(h => (
+                    <div key={h.id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-mono font-extrabold text-slate-900">{h.date}</span>
+                        <span className="font-mono font-bold text-indigo-700">計{h.totalVolume}m / 計測{h.recordedCount || 0}本</span>
+                      </div>
+                      <div className="text-[11px] text-slate-600">{h.sets.map(s => `${s.value}m×${s.reps}(${s.intensity}%)`).join(' + ')}</div>
+                      <div className="text-[10px] text-slate-400">{h.cond}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+
+      {/* === 実測タイム入力ボトムシート === */}
+      {recordTarget && (() => {
+        const { athlete, dist, target } = recordTarget;
+        const reps = Math.max(1, Number(dist.reps) || 1);
+        const pbk = perBlockOf(dist);
+        const isBlocked = pbk > 1;
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end justify-center" onClick={() => setRecordTarget(null)}>
+            <div className="bg-white w-full max-w-lg rounded-t-3xl p-4 pb-8 shadow-2xl space-y-3 max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+              <div className="w-10 h-1 bg-slate-300 rounded-full mx-auto mb-1"></div>
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-base font-extrabold text-slate-900">{athlete.name}</div>
+                  <div className="text-xs font-bold text-slate-500">
+                    {dist.value}m × {reps}本{isBlocked ? `（${pbk}本ずつ）` : ''}・{setZoneName(dist)} {setI(dist)}%
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-[10px] font-bold text-slate-400">目標タイム</div>
+                  <div className="font-mono font-black text-2xl text-indigo-700">{target}</div>
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                {Array.from({ length: reps }, (_, k) => {
+                  const val = getRecVal(athlete.id, dist.id, k);
+                  const setNo = Math.floor(k / pbk) + 1;
+                  const repInSet = (k % pbk) + 1;
+                  return (
+                    <React.Fragment key={k}>
+                      {isBlocked && repInSet === 1 && (
+                        <div className="text-[11px] font-extrabold text-indigo-700 pt-1">
+                          ■ {setNo}セット目（本間 r={restInOf(dist)} / Set間 R={restOf(dist)}）
+                        </div>
+                      )}
+                      <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2">
+                        <span className="w-14 text-xs font-extrabold text-slate-600 text-center">
+                          {isBlocked ? `${setNo}-${repInSet}` : `${k + 1}本目`}
+                        </span>
+                        <input type="text" inputMode="decimal" placeholder={target !== '-' ? target : '実測タイム'} value={val}
+                          onChange={(e) => setRecVal(athlete.id, dist.id, k, e.target.value)}
+                          className="flex-1 h-11 rounded-lg border border-slate-300 bg-white px-3 font-mono font-extrabold text-lg text-slate-900" />
+                        <div className="w-16 text-right shrink-0">{diffBadge(val, target)}</div>
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+
+              {isBlocked ? (
+                <div className="space-y-2 pt-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button onClick={() => { startTimer(restInSecOf(dist), `${dist.value}m 本数間(r)`); setRecordTarget(null); }}
+                      className="py-2.5 rounded-xl bg-sky-600 text-white text-xs font-extrabold flex items-center justify-center gap-1">
+                      <Icon name="stopwatch" size={13} />本間 r={restInOf(dist)}
+                    </button>
+                    <button onClick={() => { startTimer(restSecOf(dist), `${dist.value}m セット間(R)`); setRecordTarget(null); }}
+                      className="py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold flex items-center justify-center gap-1">
+                      <Icon name="stopwatch" size={13} />Set間 R={restOf(dist)}
+                    </button>
+                  </div>
+                  <button onClick={() => setRecordTarget(null)} className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-xs font-extrabold">完了・閉じる</button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2 pt-2">
+                  <button onClick={() => { startTimer(restSecOf(dist), `${dist.value}m レスト`); setRecordTarget(null); }}
+                    className="py-3 rounded-xl bg-indigo-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5">
+                    <Icon name="stopwatch" size={14} />レストタイマー開始
+                  </button>
+                  <button onClick={() => setRecordTarget(null)} className="py-3 rounded-xl bg-slate-900 text-white text-xs font-extrabold">完了・閉じる</button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* === LINE共有ボトムシート === */}
+      {showLineSheet && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end justify-center" onClick={() => setShowLineSheet(false)}>
+          <div className="bg-white w-full max-w-lg rounded-t-3xl p-4 pb-8 shadow-2xl space-y-3 max-h-[88vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+            <div className="w-10 h-1 bg-slate-300 rounded-full mx-auto"></div>
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-base text-slate-900">LINE・連絡用テキスト出力</h3>
+              <button onClick={() => setShowLineSheet(false)} className="text-slate-400 text-2xl leading-none px-2">×</button>
+            </div>
+            <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-xl text-xs font-bold">
+              {[['groups', '組分け'], ['list', '個人一覧'], ['results', '計測結果']].map(([k, l]) => (
+                <button key={k} onClick={() => setLineMode(k)} className={`py-2 rounded-lg transition ${lineMode === k ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600'}`}>{l}</button>
+              ))}
+            </div>
+            <textarea readOnly value={buildLineText(lineMode)} rows={10} className="w-full rounded-xl border border-slate-200 bg-slate-50 font-mono text-xs p-3 leading-relaxed text-slate-800" style={{ fontSize: '13px' }} />
+            <button onClick={() => copyText(buildLineText(lineMode))} className="w-full py-3.5 rounded-xl bg-emerald-600 active:bg-emerald-700 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm">
+              <Icon name="copy" size={15} /><span>テキストをコピー</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* === トースト通知 === */}
+      {toast && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 text-white px-4 py-2 rounded-full shadow-xl text-xs font-bold whitespace-nowrap border border-slate-700">
+          {toast}
+        </div>
+      )}
+
+      {/* === 稼働中フローティング・タイマーバー（全タブ共通） === */}
+      {timerTotal > 0 && (
+        <div className="fixed bottom-16 left-0 right-0 z-30 flex justify-center px-3 pointer-events-none">
+          <div className="w-full max-w-lg bg-slate-900 text-white rounded-2xl px-3.5 py-2 shadow-2xl border border-slate-700 flex items-center justify-between gap-2 pointer-events-auto">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Icon name="stopwatch" className={timerRunning ? 'text-indigo-400 animate-pulse' : 'text-slate-400'} />
+              <span className={`font-mono font-black text-xl ${timerLeft <= 10 && timerRunning ? 'text-rose-400' : 'text-white'}`}>{fmtClock(timerLeft)}</span>
+              <span className="text-[11px] text-slate-300 truncate">{timerLabel}</span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button onClick={toggleTimer} className="px-2.5 py-1 rounded-lg bg-indigo-600 text-xs font-bold">{timerRunning ? '停止' : '再開'}</button>
+              <button onClick={() => addTimerSec(30)} className="px-2 py-1 rounded-lg bg-slate-700 text-xs font-bold">+30s</button>
+              <button onClick={clearTimer} className="w-7 h-7 rounded-lg bg-slate-800 text-slate-400 flex items-center justify-center"><Icon name="xmark" size={12} /></button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* === 固定ボトムナビゲーション（5タブ） === */}
+      <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-sm border-t border-slate-200 safe-pb">
+        <div className="max-w-lg mx-auto grid grid-cols-5">
+          {[
+            { id: 'menu', label: 'メニュー', icon: 'sliders' },
+            { id: 'times', label: 'タイム', icon: 'stopwatch' },
+            { id: 'groups', label: '組・タイマー', icon: 'users' },
+            { id: 'roster', label: '名簿', icon: 'address-book' },
+            { id: 'more', label: '共有・履歴', icon: 'bars' },
+          ].map(item => {
+            const active = tab === item.id;
+            return (
+              <button key={item.id} onClick={() => setTab(item.id)}
+                className={`flex flex-col items-center justify-center pt-2 pb-1 transition ${active ? 'text-indigo-600' : 'text-slate-400'}`}>
+                <Icon name={item.icon} size={18} />
+                <span className={`text-[10px] mt-0.5 ${active ? 'font-extrabold' : 'font-medium'}`}>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<App />);
+</script>
+</body>
+</html>
